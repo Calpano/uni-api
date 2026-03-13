@@ -1,0 +1,100 @@
+= CLI Access — Kitchen Sink Demo
+:toc: left
+
+The `KitchenSinkExecutor` is exposed via `UniApiCliRunner` (picocli).
+Every operation becomes a sub-command; groups become sub-command namespaces;
+nested groups become further sub-commands.
+
+[source,java]
+----
+UniApiCliRunner cli = new UniApiCliRunner(new KitchenSinkExecutor(),
+        new PrintWriter(System.out, true),
+        new PrintWriter(System.err, true));
+int exit = cli.run(args);
+----
+
+The examples below use `$TOOL` as a placeholder for however you invoke the runner
+(e.g. `java -cp target/uniapi-1.0.0-SNAPSHOT.jar com.calpano.uniapi.adapter.cli.UniApiCliRunner`).
+
+== Built-in help
+
+[source,bash]
+----
+$TOOL --help
+$TOOL text format --help
+$TOOL math advanced power --help
+----
+
+== ping (top-level, no args)
+
+[source,bash]
+----
+$TOOL ping
+# pong
+----
+
+== echo (positional arg)
+
+[source,bash]
+----
+$TOOL echo "hello CLI"
+# hello CLI
+----
+
+== text format
+
+Named `--message`/`-m`, boolean flag `--uppercase`/`-u`,
+repeatable list `--prefixes`/`-p`, enum `--style`.
+
+[source,bash]
+----
+$TOOL text format --message hello
+# hello
+
+$TOOL text format -m hello -u
+# HELLO
+
+$TOOL text format --message world --prefixes ">>" "!!" --style markdown
+# **>> !! world**
+
+$TOOL text format -m world -u -p ">>" --style html
+# <p>>> WORLD</p>
+----
+
+== math add (two positional numbers, group sub-command)
+
+[source,bash]
+----
+$TOOL math add 3.5 1.5
+# 5.0
+
+$TOOL math add -10 3
+# -7.0
+----
+
+== math advanced power (nested group)
+
+[source,bash]
+----
+$TOOL math advanced power --base 2 --exp 8
+# 256
+
+$TOOL math advanced power --base 9
+# 9   (exp defaults to 1)
+----
+
+== secret validate
+
+[source,bash]
+----
+$TOOL secret validate --token "read-token" --scope read
+# Token valid for scope: read
+
+$TOOL secret validate --token "readonly" --scope admin
+# stderr: Error [AUTH_FAILED]: Token does not grant scope: admin
+----
+
+NOTE: Business failures are written to stderr; the process exits with code 0
+because picocli's exit-code mechanism is separate from the operation result.
+Use `OperationError.exitCode()` if you wrap the runner in a main class that
+propagates it with `System.exit()`.

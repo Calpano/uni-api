@@ -1,0 +1,123 @@
+= MCP Stdio Transport — Kitchen Sink Demo
+:toc: left
+
+`McpStdioServer` speaks JSON-RPC 2.0 line-by-line over stdin/stdout.
+This is the standard transport used by Claude Desktop and most MCP clients.
+
+[source,java]
+----
+McpStdioServer server = new McpStdioServer(new KitchenSinkExecutor());
+server.serve(System.in, System.out);   // blocks until stream closes
+----
+
+Each request is one JSON line on stdin; each response is one JSON line on stdout.
+Notifications (`initialized`) receive no response.
+
+The examples pipe a single request through the server via stdin.
+Replace `$SERVER` with your invocation command.
+
+== initialize
+
+[source,bash]
+----
+echo '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}},"id":1}' \
+  | $SERVER
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"kitchen-sink","version":"2.0"}},"id":1}
+----
+
+== tools/list
+
+[source,bash]
+----
+echo '{"jsonrpc":"2.0","method":"tools/list","params":{},"id":2}' | $SERVER
+----
+
+Response lists all 8 operations with their JSON Schema `inputSchema`.
+
+== ping
+
+[source,bash]
+----
+echo '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"ping","arguments":{}},"id":3}' \
+  | $SERVER
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"pong"}],"isError":false},"id":3}
+----
+
+== echo
+
+[source,bash]
+----
+echo '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"echo","arguments":{"text":"hello stdio"}},"id":4}' \
+  | $SERVER
+----
+
+== format (flag + enum)
+
+[source,bash]
+----
+echo '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"format","arguments":{"message":"hello","uppercase":true,"style":"markdown"}},"id":5}' \
+  | $SERVER
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"**HELLO**"}],"isError":false},"id":5}
+----
+
+== add
+
+[source,bash]
+----
+echo '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"add","arguments":{"a":4.0,"b":6.0}},"id":6}' \
+  | $SERVER
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"10.0"}],"isError":false},"id":6}
+----
+
+== power
+
+[source,bash]
+----
+echo '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"power","arguments":{"base":2,"exp":8}},"id":7}' \
+  | $SERVER
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"256"}],"isError":false},"id":7}
+----
+
+== hash (blob as base64 string)
+
+`data` is the base64-encoded bytes. `"aGVsbG8="` = `hello`.
+
+[source,bash]
+----
+echo '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"hash","arguments":{"data":"aGVsbG8=","algorithm":"sha256"}},"id":8}' \
+  | $SERVER
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}],"isError":false},"id":8}
+----
+
+== validate (failure)
+
+[source,bash]
+----
+echo '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"validate","arguments":{"token":"readonly","scope":"admin"}},"id":9}' \
+  | $SERVER
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"Error [AUTH_FAILED]: Token does not grant scope: admin"}],"isError":true},"id":9}
+----
+
+NOTE: MCP failures are returned as successful JSON-RPC responses with `isError: true`
+inside the result, per the MCP specification.

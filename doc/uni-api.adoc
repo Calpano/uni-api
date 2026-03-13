@@ -1,0 +1,992 @@
+= Unified API Design: Universal Primitives
+:toc: left
+:toc-title: Contents
+:toclevels: 3
+:sectnums:
+:icons: font
+:source-highlighter: highlight.js
+
+When designing a unified API from scratch, you need primitives that map cleanly across platforms.
+The goal: a **Java Service**, a **CLI tool**, a **REST endpoint**, and an **MCP tool** all share the same core abstractions.
+
+These are the smallest building blocks that translate without friction across HTTP, Shell, and LLM JSON-RPC.
+
+== The "Call" Primitive: The Command Pattern
+
+At the core, don't think in terms of _Controllers_ or _Endpoints_ — think in terms of **Commands**.
+
+A `Command` is an atomic unit of work that contains:
+
+* **Metadata** — Name, Description, Version
+* **Input Schema** — The Parameters
+* **Execution Logic** — The Java Code
+
+== Input Primitives
+
+To map across platforms, inputs must be **declarative** and **typed**.
+
+[cols="2,3,3,3,3", options="header"]
+|===
+| Primitive
+| CLI
+| REST
+| MCP
+| Java
+
+| Named param (long)
+| `--year 2024`
+| Query `?year=2024` or path `/{year}`
+| `arguments.year` (JSON property)
+| Method parameter `int year`
+
+| Named param (short)
+| `-y 2024`
+| —
+| —
+| —
+
+| Help text per option
+| Shown in `--help`: `--year  The report year`
+| OpenAPI parameter `description` field
+| `inputSchema` property `description`
+| Javadoc `@param year`
+
+| Subcommand / hierarchy
+| `gh repo list`, `kubectl get pods`
+| Resource path: `/repos/{id}/issues`
+| Tool name convention: `repo_list`
+| Class / interface delegation or hierarchy
+
+| Positional args
+| `cp <src> <dest>`
+| Path segments `/{src}/{dest}`
+| Positional in `arguments` array
+| Ordered method parameters
+
+| stdin
+| Pipe: `cat file.json \| mycmd`
+| Request body (streaming or buffered)
+| — (not a native concept)
+| `InputStream` parameter
+
+| Env vars
+| `$API_KEY`, `$MY_APP_URL`
+| Server-side env only, not exposed
+| Server-side env only, not exposed
+| `System.getenv("API_KEY")`
+
+| Config file
+| `~/.myrc`, `.config/app.yaml`, `--config`
+| Server config (`application.yaml`)
+| — (server-managed)
+| `application.properties` / Spring Config
+
+| Secret (password / token)
+| `$SECRET` env var or interactive prompt
+| `Authorization` header
+| Server-side only — never in `arguments`
+| `@Context` injection / vault
+
+| Blob / file
+| File path `--file report.pdf`
+| Multipart body / `Content-Type: application/octet-stream`
+| Base64-encoded string or URI reference
+| `byte[]` / `InputStream`
+
+| Enum / constrained value
+| Tab-complete, validated at parse time
+| OpenAPI `enum` constraint + 400 on violation
+| JSON Schema `enum` array in `inputSchema`
+| Java `enum` type
+
+| Request metadata / headers
+| — (no direct equivalent)
+| `Content-Type`, `Accept`, `Authorization`, `X-*` headers
+| JSON-RPC `_meta` object
+| `@Context HttpHeaders` / `@RequestHeader`
+|===
+
+[TIP]
+====
+Use POJOs with Bean Validation (`@NotNull`, `@Max`, `@Pattern`).
+These annotations can be reflected upon to automatically generate CLI help text,
+OpenAPI (Swagger) docs, and MCP tool `inputSchema`.
+====
+
+== Output Primitives
+
+[cols="2,3,3,3,3", options="header"]
+|===
+| Primitive
+| CLI
+| REST
+| MCP
+| Java
+
+| Normal output
+| stdout (text, table, or JSON)
+| Response body
+| `content[].type = "text"` items
+| Return value
+
+| Structured data
+| `--format json` → JSON to stdout
+| JSON body
+| Always JSON — structured in `content[]`
+| POJO / `UnifiedResult<T>`
+
+| Content format negotiation
+| `--format json\|table\|csv`
+| `Content-Type` response + `Accept` request
+| Always JSON (no negotiation)
+| Return type + serialization config
+
+| Streaming output
+| Progressive stdout, line-by-line
+| `Transfer-Encoding: chunked` or SSE
+| SSE transport (Streamable MCP)
+| `OutputStream` / reactive streams
+
+| Diagnostic / log messages
+| stderr (human-readable info, warnings)
+| — (no dedicated channel; use body or headers)
+| Additional `content[]` items alongside data
+| `UnifiedResult.logs` / SLF4J logger
+|===
+
+A unified API should never return a plain `String`. Instead, return a **Structured Envelope**:
+
+[source,java]
+----
+public class UnifiedResult<T> {
+    T data;             // The actual payload (JSON/Object)
+    List<Message> logs; // Feedback for CLI stdout or LLM context
+    Status status;      // HTTP status code or shell exit code
+}
+----
+
+[horizontal]
+REST:: Maps `data` to the JSON body, `status` to the HTTP status code.
+CLI:: Prints `data` as table/JSON to stdout; uses `status` as the exit code (`0` or `1`).
+MCP:: Returns the entire envelope so the AI can see both the payload and feedback messages.
+
+== Error Primitives
+
+[cols="2,3,3,3,3", options="header"]
+|===
+| Primitive
+| CLI
+| REST
+| MCP
+| Java
+
+| Error signal
+| Non-zero exit code (`1` = error, `2` = misuse / bad args)
+| HTTP `4xx` (client error) or `5xx` (server error)
+| `isError: true` on the tool result
+| `throws CheckedException` / `RuntimeException`
+
+| Error message
+| stderr: human-readable message
+| Error response body (JSON / RFC 9457 Problem Details)
+| `content[].text` with `isError: true`
+| `exception.getMessage()` / cause chain
+
+| Error classification
+| Exit code convention: `1` = runtime, `2` = usage
+| `400` client, `401/403` auth, `404` not found, `5xx` server
+| JSON-RPC error codes: `-32700` parse, `-32600` invalid, `-32601` not found
+| Exception hierarchy: `IllegalArgumentException`, `SecurityException`, domain exceptions
+
+| Error output channel
+| stderr (separate from stdout data)
+| Same response channel; body replaces normal payload
+| Same JSON response channel; `isError` flag distinguishes
+| Exception propagates up the call stack; logs via SLF4J
+|===
+
+[NOTE]
+====
+In MCP, there are two error layers:
+
+* **Protocol-level errors** — JSON-RPC `{"error": {"code": -32xxx, "message": "..."}}` for things like unknown tool name or malformed request.
+* **Tool-level errors** — A normal tool result with `isError: true` and the error description in `content[].text`. This is the preferred way to signal domain errors (e.g. "report not found"), as the LLM can read and reason about the message.
+====
+
+== Identity Primitives (The "Who")
+
+Instead of passing a `User` object, pass a **Principal Context**.
+
+* **Internal** — A `ThreadLocal` or Scoped Bean in Java.
+* **External** — A "Claims Map."
+
+[horizontal]
+CLI:: The local OS user or a `.config` profile.
+REST:: Claims extracted from a JWT (`Authorization: Bearer <token>`).
+MCP:: The `_meta` object or `agent_id` provided by the host (e.g. Claude or Gemini).
+
+== Interaction Primitives (The "Flow")
+
+Synchronous (Request/Response)::
+Standard for REST and MCP.
+
+Asynchronous (Task/Job)::
+Map this to a **Job ID**.
++
+[horizontal]
+CLI::: `"Job started, check status with --job-id 123."`
+REST::: `202 Accepted` with a `Location` header pointing to a polling endpoint.
+MCP::: The agent is told to "Poll this tool again in 10 seconds."
+
+== CLI
+
+=== Glossary
+
+Program::
+The top-level executable invoked by name (`git`, `mycli`).
+
+Command::
+A named operation within the program (e.g. `git commit`).
+
+Subcommand::
+A command nested under another command (`gh repo list`). Enables verb-noun hierarchies.
+
+Option (long)::
+A named parameter prefixed with `--` (`--verbose`, `--year 2024`). The primary way to pass named inputs.
+
+Option (short)::
+A single-character alias prefixed with `-` (`-v`, `-y 2024`). Conventionally combinable: `-xvf`.
+
+Help text::
+Per-option description shown in `--help` output. Drives discoverability; generated from metadata annotations.
+
+Argument::
+A positional (unnamed) parameter defined by its position in the command (`cp <src> <dest>`).
+
+stdin::
+Standard input stream. The source of piped data (`cat file.json | mycmd`). FD 0.
+
+stdout::
+Standard output stream. The destination of program output — tables, JSON, plain text. FD 1.
+
+stderr::
+Standard error stream. Used for errors, warnings, and diagnostics. Not captured in pipes by default. FD 2.
+
+Exit code::
+Integer returned to the shell on completion. `0` = success; `1` = runtime error; `2` = bad usage/args.
+
+Env var::
+Process-scoped key-value pair (e.g. `$API_KEY`). The conventional way to supply secrets to a CLI.
+
+Config file::
+User- or project-level file loaded at startup (`~/.myrc`, `.config/app.yaml`). Controls defaults and profiles.
+
+=== Data Model
+
+.CLI Conceptual Data Model
+[plantuml]
+....
+skinparam useBetaStyle true
+hide circles
+hide empty members
+hide <<invocation>> stereotype
+hide <<io>> stereotype
+hide <<config>> stereotype
+
+<style>
+  classDiagram {
+    class {
+      .invocation { BackgroundColor #5b9bd5
+                    BorderColor #2e75b6
+                    FontColor white }
+      .io          { BackgroundColor #70ad47
+                    BorderColor #538135
+                    FontColor white }
+      .config      { BackgroundColor #ffc000
+                    BorderColor #c07900
+                    FontColor white }
+    }
+  }
+</style>
+
+package Legend {
+  class legend_invocation as "Invocation"<<invocation>>
+  class legend_io as "I/O"<<io>>
+  class legend_config as "Config"<<config>>
+}
+
+class program as "Program"<<invocation>>
+class command as "Command"<<invocation>>
+class subCommand as "Sub-Command"<<invocation>>
+class option as "Option"<<invocation>>
+class argument as "Argument"<<invocation>>
+class stdinStream as "stdin"<<io>>
+class stdoutStream as "stdout"<<io>>
+class stderrStream as "stderr"<<io>>
+class exitCode as "Exit Code"<<io>>
+class envVar as "Env Var"<<config>>
+class configFile as "Config File"<<config>>
+
+program "1" *-- "1..*" command
+command "1" *-- "0..*" subCommand
+command "1" *-- "0..*" option
+command "1" *-- "0..*" argument
+command --> stdinStream : reads
+command --> stdoutStream : writes
+command --> stderrStream : writes errors to
+command --> exitCode : emits
+program --> envVar : reads
+program --> configFile : reads
+....
+
+=== Authentication
+
+CLI has no built-in auth protocol. Auth is convention-based:
+
+Env vars (primary for secrets)::
+`$API_KEY`, `$AWS_ACCESS_KEY_ID`. Set in the shell or CI environment. Never pass secrets as flags — they appear in `ps` output and shell history.
+
+Config files (stored credentials)::
+`~/.netrc`, `~/.config/app/credentials.json`. Written by a `mycli login` command, read on each invocation. File permissions (`chmod 600`) provide access control.
+
+OS keychain::
+macOS Keychain, GNOME Keyring, Windows Credential Manager. Accessed via libraries (e.g. `java-keyring`). The safest local store for long-lived tokens.
+
+Interactive prompt::
+Read from stdin when no stored credential is found. Never echo characters. Use `System.console().readPassword()` in Java.
+
+OAuth / browser flow::
+For user-facing CLIs: open the browser to the auth URL, start a local HTTP callback server on `localhost`, capture the code, exchange for a token, store it in the config file.
+
+OS user identity::
+The process runs as the current OS user. Available via `System.getProperty("user.name")`. Sufficient auth for local-only tools.
+
+== REST
+
+=== Glossary
+
+Resource::
+A noun-addressed entity at a URL path (`/users/42`, `/reports/2024`). REST is resource-oriented, not action-oriented.
+
+Endpoint::
+A specific combination of HTTP method + path (`GET /users/{id}`). The callable unit in REST.
+
+HTTP Method::
+The verb describing the operation: `GET` (read), `POST` (create), `PUT` (replace), `PATCH` (update), `DELETE` (remove).
+
+Header::
+Key-value metadata attached to a request or response. Carries auth (`Authorization`), format (`Content-Type`, `Accept`), and cross-cutting concerns (`X-Request-Id`, `Cache-Control`).
+
+Request body::
+The payload sent with mutating requests (POST/PUT/PATCH), typically JSON. Described by `Content-Type`.
+
+Status code::
+Three-digit integer in the response: `2xx` success, `3xx` redirect, `4xx` client error, `5xx` server error.
+
+Query parameter::
+Key-value appended to the URL after `?` (`?year=2024&format=json`). Used for filtering, sorting, pagination.
+
+Path parameter::
+A variable segment within the URL path (`/users/{id}`). Identifies a specific resource.
+
+Content-Type::
+Header declaring the format of the message body (`application/json`, `multipart/form-data`, `text/event-stream`).
+
+Accept::
+Request header declaring the desired response format. Enables content negotiation.
+
+OpenAPI::
+Machine-readable specification (YAML/JSON) describing all endpoints, parameters, schemas, and auth schemes. Drives code generation and documentation.
+
+Response streaming::
+Incremental delivery of a response body: chunked transfer encoding for large payloads; Server-Sent Events (SSE) for live event streams.
+
+=== Data Model
+
+.REST Conceptual Data Model
+[plantuml]
+....
+skinparam useBetaStyle true
+hide circles
+hide empty members
+hide <<request>> stereotype
+hide <<response>> stereotype
+hide <<contract>> stereotype
+
+<style>
+  classDiagram {
+    class {
+      .request  { BackgroundColor #5b9bd5
+                  BorderColor #2e75b6
+                  FontColor white }
+      .response { BackgroundColor #70ad47
+                  BorderColor #538135
+                  FontColor white }
+      .contract { BackgroundColor #ffc000
+                  BorderColor #c07900
+                  FontColor white }
+    }
+  }
+</style>
+
+package Legend {
+  class legend_request as "Request"<<request>>
+  class legend_response as "Response"<<response>>
+  class legend_contract as "Contract"<<contract>>
+}
+
+class httpRequest as "HTTP Request"<<request>>
+class requestHeader as "Request Header"<<request>>
+class requestBody as "Request Body"<<request>>
+class queryParam as "Query Param"<<request>>
+class pathParam as "Path Param"<<request>>
+class httpResponse as "HTTP Response"<<response>>
+class responseHeader as "Response Header"<<response>>
+class responseBody as "Response Body"<<response>>
+class endpoint as "Endpoint"<<contract>>
+class openApiSpec as "OpenAPI Spec"<<contract>>
+
+httpRequest *-- "0..*" requestHeader
+httpRequest o-- "0..1" requestBody
+httpRequest *-- "0..*" queryParam
+httpRequest *-- "0..*" pathParam
+httpResponse *-- "0..*" responseHeader
+httpResponse o-- "0..1" responseBody
+endpoint --> httpRequest : defines shape of
+endpoint --> httpResponse : defines shape of
+openApiSpec *-- "1..*" endpoint
+....
+
+=== Authentication
+
+REST carries credentials on every request — there is no persistent connection holding auth state.
+
+HTTP Basic Auth::
+`Authorization: Basic base64(user:pass)`. Only acceptable over TLS. Avoid for APIs; credentials are re-sent on every request.
+
+Bearer Token / JWT::
+`Authorization: Bearer <token>`. Most common pattern. A JWT carries self-contained claims (subject, roles, expiry) and is verified by the server using a public key — no database lookup needed.
+
+API Key::
+`X-API-Key: <key>` header or `?api_key=<key>` query param. Simple but coarse-grained. Rotate regularly; never embed in URLs that get logged.
+
+OAuth 2.0::
++
+--
+The standard for delegated, scoped authorization:
+
+* **Authorization Code + PKCE** — for user-facing flows (browser redirect)
+* **Client Credentials** — for service-to-service (no user involved)
+* **Token introspection** — server validates opaque tokens against an auth server
+--
+
+mTLS (mutual TLS)::
+Client presents a certificate alongside the TLS handshake. Server verifies it. Common in internal microservice meshes (zero-trust networks). No `Authorization` header needed.
+
+Session cookie::
+`Set-Cookie: session=<id>` after login. Server looks up the session in a store. Suitable for browser clients; avoid for stateless REST APIs.
+
+== MCP
+
+=== Glossary
+
+MCP::
+Model Context Protocol. A JSON-RPC 2.0-based open protocol for LLM hosts to discover and call tools exposed by external servers.
+
+Server::
+The process that exposes tools, resources, and prompts. Can be a local subprocess (stdio) or a remote service (HTTP).
+
+Client::
+The LLM host (Claude Desktop, Gemini, Cursor) that discovers tools via `tools/list` and calls them via `tools/call`.
+
+Tool::
+The callable unit in MCP. Defined by `name`, `description`, and `inputSchema`. The description is read by the LLM to decide when to call the tool.
+
+inputSchema::
+A JSON Schema object describing the structure and constraints of `arguments`. Drives LLM argument generation and server-side validation.
+
+Tool call::
+A JSON-RPC request with `method: "tools/call"`, containing `params.name` (tool name) and `params.arguments` (JSON object).
+
+Tool result::
+The JSON-RPC response containing a `content[]` array and an optional `isError: true` flag.
+
+Content item::
+A single piece of output in the result: `{type: "text", text: "..."}`, `{type: "image", data: "..."}`, or `{type: "resource", resource: {...}}`.
+
+isError::
+Boolean flag on a tool result. When `true`, the content describes the error and the LLM can read and reason about it. Distinct from a JSON-RPC protocol error.
+
+JSON-RPC error::
+Protocol-level error with a numeric code (`-32600` invalid request, `-32601` method not found, `-32700` parse error). Returned when the MCP framing itself is broken.
+
+_meta::
+Optional metadata object in tool call `params`. Used by clients to pass `progressToken` for streaming progress notifications. Not for credentials.
+
+Transport::
+The communication channel between client and server. Two options: `stdio` (local subprocess) and HTTP (Streamable MCP).
+
+Streamable MCP::
+The HTTP transport introduced in the 2025-03-26 spec revision. A single HTTP endpoint handles both POST (client→server requests/responses) and GET (server→client SSE stream). Supports both stateless and stateful (session) modes.
+
+Session::
+In Streamable MCP, an optional stateful connection established by the server returning an `Mcp-Session-Id` header. Enables server-pushed notifications and resumable streams.
+
+=== Data Model
+
+.MCP Conceptual Data Model
+[plantuml]
+....
+skinparam useBetaStyle true
+hide circles
+hide empty members
+hide <<protocol>> stereotype
+hide <<tool>> stereotype
+hide <<transport>> stereotype
+
+<style>
+  classDiagram {
+    class {
+      .protocol  { BackgroundColor #7030a0
+                   BorderColor #4b0082
+                   FontColor white }
+      .tool      { BackgroundColor #5b9bd5
+                   BorderColor #2e75b6
+                   FontColor white }
+      .transport { BackgroundColor #70ad47
+                   BorderColor #538135
+                   FontColor white }
+    }
+  }
+</style>
+
+package Legend {
+  class legend_protocol as "Protocol"<<protocol>>
+  class legend_tool as "Tool"<<tool>>
+  class legend_transport as "Transport"<<transport>>
+}
+
+class mcpClient as "MCP Client\n(LLM Host)"<<transport>>
+class mcpServer as "MCP Server"<<transport>>
+class transport as "Transport\n(stdio | HTTP)"<<transport>>
+class session as "Session\n(Streamable MCP)"<<transport>>
+class tool as "Tool"<<tool>>
+class inputSchema as "Input Schema\n(JSON Schema)"<<tool>>
+class toolCall as "Tool Call"<<tool>>
+class toolResult as "Tool Result"<<tool>>
+class contentItem as "Content Item"<<tool>>
+class jsonRpcEnvelope as "JSON-RPC Envelope"<<protocol>>
+class jsonRpcError as "JSON-RPC Error\n(-32xxx)"<<protocol>>
+
+mcpClient --> mcpServer : communicates via transport
+mcpServer -- transport : uses
+transport o-- "0..1" session : stateful (Streamable MCP only)
+mcpServer *-- "1..*" tool
+tool *-- "1" inputSchema
+toolCall --> tool : invokes
+toolResult *-- "1..*" contentItem
+jsonRpcEnvelope o-- "0..1" toolCall : params
+jsonRpcEnvelope o-- "0..1" toolResult : result
+jsonRpcEnvelope o-- "0..1" jsonRpcError : error
+....
+
+=== Authentication
+
+Auth behavior in MCP depends entirely on the transport.
+
+==== stdio (local process)
+
+No application-level auth is needed. The MCP server runs as a child process of the client, inheriting the OS user's identity and permissions. Process isolation is the security boundary.
+
+Server-side secrets (API keys for downstream services) are passed via env vars configured in the client's MCP server definition — they are never part of the tool call itself.
+
+==== HTTP / Streamable MCP (remote server)
+
+The 2025-03-26 spec mandates **OAuth 2.1** for remote MCP servers:
+
+Bearer token::
+Every HTTP request carries `Authorization: Bearer <access_token>`. The MCP server validates the token as an OAuth 2.1 resource server.
+
+Server discovery::
+The server exposes `/.well-known/oauth-authorization-server` (OAuth server metadata) and `/.well-known/mcp-server` (resource metadata per RFC 9728) so clients can auto-discover the auth flow.
+
+Client flow::
+The MCP client (LLM host) handles the entire OAuth flow — authorization code + PKCE for user-delegated access, client credentials for server-to-server. The LLM itself never sees credentials.
+
+PKCE::
+Required for public clients (desktop apps, browser extensions). Prevents authorization code interception attacks.
+
+Scopes::
+OAuth scopes can gate access to individual tools (e.g. `tools:read`, `reports:write`). The server checks the token's scopes before executing a tool call.
+
+Session auth::
+In stateful Streamable MCP, the `Mcp-Session-Id` header identifies the session after auth is established. It does not replace the Bearer token — each request still carries both.
+
+[NOTE]
+====
+The `_meta` object in tool call params is **not** an auth mechanism. It carries client-supplied operational metadata (e.g. `progressToken`) and must never contain credentials.
+====
+
+== CLI, REST and MCP — Unified Data Model
+
+A single meta-model instance describes an operation once.
+Generators read it to produce Java API code, Picocli CLI bindings, man pages, documented MCP JSON schemas, and REST/OpenAPI specs.
+
+.Unified Cross-Platform Data Model
+[plantuml]
+....
+skinparam useBetaStyle true
+hide circles
+hide empty members
+hide <<structure>> stereotype
+hide <<input>> stereotype
+hide <<type>> stereotype
+hide <<output>> stereotype
+hide <<security>> stereotype
+
+left to right direction
+
+<style>
+  classDiagram {
+    class {
+      .structure { BackgroundColor #5b9bd5
+                   BorderColor #2e75b6
+                   FontColor white }
+      .input     { BackgroundColor #70ad47
+                   BorderColor #538135
+                   FontColor white }
+      .type      { BackgroundColor #a9d18e
+                   BorderColor #538135
+                   FontColor #1a1a1a }
+      .output    { BackgroundColor #ed7d31
+                   BorderColor #c45911
+                   FontColor white }
+      .security  { BackgroundColor #7030a0
+                   BorderColor #4b0082
+                   FontColor white }
+    }
+  }
+</style>
+
+package Legend {
+  class legend_structure as "Structure"<<structure>>
+  class legend_input as "Input / Parameter"<<input>>
+  class legend_type as "Type"<<type>>
+  class legend_output as "Output / Error"<<output>>
+  class legend_security as "Security"<<security>>
+}
+
+' ── Structure ──────────────────────────────────────────────────
+
+class apiDefinition as "Uni API Definition"<<structure>>
+class operationGroup as "Operation Group"<<structure>>
+class operation as "Operation"<<structure>>
+
+note right of apiDefinition
+  CLI:  Program
+  REST: OpenAPI Spec
+  MCP:  Server
+end note
+
+note right of operationGroup
+  CLI:  Command / Subcommand Group
+  REST: Resource Path Prefix
+  MCP:  Tool Name Prefix
+end note
+
+note bottom of operation
+  CLI:  Command
+  REST: Endpoint (HTTP method + path)
+  MCP:  Tool
+end note
+
+' ── Parameter (detail: see Parameter Model diagram) ────────────
+
+class parameter as "Parameter"<<input>>
+
+' ── Type Descriptor (detail: see Parameter Model diagram) ───────
+
+class argumentType as "Argument Type"<<type>>
+
+' ── Output / Error ─────────────────────────────────────────────
+
+class resultDescriptor as "Operation Result\nstreaming: Boolean\ncontentType"<<output>>
+class errorDescriptor as "Error\ncode\nmessage\nhttpStatus\nexitCode\nmcpIsError"<<output>>
+
+note right of errorDescriptor
+  CLI:  exit code (1=error, 2=usage)
+  REST: HTTP 4xx / 5xx status
+  MCP:  isError: true + content[].text
+end note
+
+' ── Auth Scheme ────────────────────────────────────────────────
+
+class authScheme as "Auth Scheme"<<security>>
+class bearerAuth as "Bearer / JWT\nissuer\naudience"<<security>>
+class apiKeyAuth as "API Key\nheaderName\nqueryParam"<<security>>
+class oAuthScheme as "OAuth 2.1\nauthUrl\ntokenUrl\nscopes[]\npkce"<<security>>
+class envVarAuth as "Env Var\n(CLI)\nvarName"<<security>>
+class mtlsAuth as "mTLS\ntruststore"<<security>>
+
+' ── Structure relations ─────────────────────────────────────────
+
+apiDefinition *-- "0..*" operationGroup
+apiDefinition *-- "0..*" operation
+apiDefinition --> "1" authScheme : default
+operationGroup *-- "0..*" operationGroup : nested
+operationGroup *-- "1..*" operation
+operation --> "0..1" authScheme : overrides
+
+' ── Parameter relations ─────────────────────────────────────────
+
+operation *-- "1..*" parameter
+operation *-- "1" resultDescriptor
+operation *-- "0..*" errorDescriptor
+
+resultDescriptor --> "1" argumentType
+
+' ── Auth hierarchy ──────────────────────────────────────────────
+
+authScheme <|-- bearerAuth
+authScheme <|-- apiKeyAuth
+authScheme <|-- oAuthScheme
+authScheme <|-- envVarAuth
+authScheme <|-- mtlsAuth
+....
+
+.Parameter Model
+[plantuml]
+....
+skinparam useBetaStyle true
+hide circles
+hide empty members
+hide <<input>> stereotype
+hide <<type>> stereotype
+
+' left to right direction
+
+<style>
+  classDiagram {
+    class {
+      .input { BackgroundColor #70ad47
+               BorderColor #538135
+               FontColor white }
+      .type  { BackgroundColor #a9d18e
+               BorderColor #538135
+               FontColor #1a1a1a }
+    }
+  }
+</style>
+
+package Legend {
+  class legend_input as "Input / Parameter"<<input>>
+  class legend_type as "Type"<<type>>
+}
+
+' ── Parameter hierarchy ─────────────────────────────────────────
+
+class parameter as "Parameter\nallowNull"<<input>>
+class parameterSource as "Source\nCOMMAND\nCONTEXT_INJECTED\nAUTH"<<input>>
+class namedParameter as "Named Parameter"<<input>>
+class flag as "Flag\n(no argument)"<<input>>
+class singleParam as "Single"<<input>>
+class listParam as "List\nminSize\nmaxSize"<<input>>
+class positionalParam as "Positional"<<input>>
+
+note right of parameter
+  CLI:  --option / positional arg
+  REST: query | path | header | body
+  MCP:  arguments.*
+end note
+
+' ── Types referenced by parameters ──────────────────────────────
+
+class argumentType as "Argument Type"<<type>>
+class jsonType as "JSON"<<type>>
+class largeType as "Large"<<type>>
+
+class stringType as "String\nminLength\nmaxLength\npattern\nformat\nenum[]"<<type>>
+class secretType as "Secret\nenvVar\nheader\nprompt\ninjected"<<type>>
+class numberType as "Number\nminValue\nmaxValue\nenum[]"<<type>>
+class integerType as "Integer"<<type>>
+class booleanType as "Boolean"<<type>>
+class arrayType as "Array\nminItems\nmaxItems"<<type>>
+class objectType as "Object\nadditionalProperties"<<type>>
+
+class blobType as "Blob / File\ncontentType\nbase64\nmultipart\nfilePath"<<type>>
+class streamIn as "Stream In\n(stdin)"<<type>>
+class streamOut as "Stream Out\n(stdout | stderr)"<<type>>
+
+note right of largeType
+  from streams (stdin / stdout / stderr)
+  or from arguments (file, binary)
+end note
+
+note bottom of streamIn
+  Built-in Named Parameters
+  on every Operation
+end note
+
+' ── Parameter relations ──────────────────────────────────────────
+
+parameter --> "1" parameterSource
+parameter <|-- namedParameter
+parameter <|-- positionalParam
+namedParameter <|-- flag
+namedParameter <|-- singleParam
+namedParameter <|-- listParam
+singleParam --> "1" argumentType
+listParam --> "1" argumentType : item type
+positionalParam --> "1" argumentType
+
+' ── Type hierarchy ───────────────────────────────────────────────
+
+argumentType <|-- jsonType
+argumentType <|-- largeType
+jsonType <|-- stringType
+jsonType <|-- numberType
+jsonType <|-- booleanType
+jsonType <|-- arrayType
+jsonType <|-- objectType
+stringType <|-- secretType
+numberType <|-- integerType
+largeType <|-- blobType
+largeType <|-- streamIn
+largeType <|-- streamOut
+arrayType *-- "0..*" positionalParam : contents
+objectType *-- "0..*" namedParameter : properties
+....
+
+== Java Service
+
+=== Glossary
+
+Command Method::
+A Java method annotated with `@UnifiedTool`. The atomic unit of business logic. Reflected upon at startup to register the tool across CLI, REST, and MCP.
+
+@UnifiedTool::
+Annotation declaring a method as a cross-platform tool, carrying `name` and `description` metadata.
+
+@Param::
+Annotation on a method parameter, adding a human-readable `desc` and Bean Validation constraints. Reflected to generate CLI help text, OpenAPI descriptions, and MCP `inputSchema` property descriptions.
+
+@Context::
+Marks a parameter to be injected by the framework (not from user input). The injection source depends on the transport: OS user for CLI, JWT claims for REST, `_meta` for MCP.
+
+UnifiedResult<T>::
+The structured return envelope: `data` (the payload), `logs` (diagnostic messages), `status` (exit code / HTTP status).
+
+UserContext::
+The injected principal carrying `subject`, `roles`, and `claims`. Populated by the auth filter before the command method is invoked.
+
+SecurityContext::
+Thread-local (or request-scoped) container holding the current `UserContext`. Populated by the filter chain; cleared after the request.
+
+Bean Validation::
+JSR-380 annotations (`@NotNull`, `@Min`, `@Max`, `@Pattern`) applied to command method parameters or POJO fields. The framework reflects these to generate input schemas and enforces them before method invocation.
+
+Exception::
+Java's error signaling mechanism. Checked exceptions in the method signature (`throws ReportNotFoundException`) are part of the API contract and are reflected to generate MCP `isError` responses, HTTP `4xx`/`5xx` mappings, and CLI non-zero exit codes.
+
+=== Data Model
+
+.Java Service Conceptual Data Model
+[plantuml]
+....
+skinparam useBetaStyle true
+hide circles
+hide empty members
+hide <<annotation>> stereotype
+hide <<core>> stereotype
+hide <<security>> stereotype
+
+<style>
+  classDiagram {
+    class {
+      .annotation { BackgroundColor #ffc000
+                    BorderColor #c07900
+                    FontColor white }
+      .core       { BackgroundColor #5b9bd5
+                    BorderColor #2e75b6
+                    FontColor white }
+      .security   { BackgroundColor #ed7d31
+                    BorderColor #c45911
+                    FontColor white }
+    }
+  }
+</style>
+
+package Legend {
+  class legend_annotation as "Annotation"<<annotation>>
+  class legend_core as "Core"<<core>>
+  class legend_security as "Security"<<security>>
+}
+
+class unifiedTool as "@UnifiedTool"<<annotation>>
+class paramAnnotation as "@Param"<<annotation>>
+class contextAnnotation as "@Context"<<annotation>>
+class commandMethod as "Command Method"<<core>>
+class unifiedResult as "UnifiedResult<T>"<<core>>
+class message as "Message"<<core>>
+class status as "Status"<<core>>
+class domainException as "Domain Exception"<<core>>
+class userContext as "UserContext"<<security>>
+class securityContext as "SecurityContext"<<security>>
+
+commandMethod ..> unifiedTool : annotated with
+commandMethod ..> paramAnnotation : params annotated with
+commandMethod ..> contextAnnotation : context param annotated with
+commandMethod --> unifiedResult : returns
+commandMethod ..> domainException : throws
+unifiedResult *-- "0..*" message
+unifiedResult *-- "1" status
+userContext --> securityContext : stored in
+commandMethod --> userContext : injected via @Context
+....
+
+=== Authentication
+
+Java services mediate auth via a filter/interceptor chain that runs before the command method is invoked.
+
+Filter chain::
+A Servlet filter or Spring Security filter intercepts every request. It extracts the credential from the request, validates it, and populates the `SecurityContext`. If validation fails, it short-circuits with a `401` or `403` before the command method is ever called.
+
+JWT validation::
+The filter parses the `Authorization: Bearer <token>` header, verifies the JWT signature using the auth server's public key (fetched from `/.well-known/jwks.json`), checks expiry and audience, and maps claims to a `UserContext`.
+
+@Context injection::
+After the filter populates the `SecurityContext`, the framework injects the current `UserContext` into any parameter annotated with `@Context`. The command method receives the principal without being coupled to the HTTP layer.
+
+Method-level authorization::
+`@PreAuthorize("hasRole('ADMIN')")` on the command method enforces role checks via Spring Security AOP after authentication. Fine-grained; declared alongside the business logic.
+
+Exception mapping::
+`SecurityException` / `AccessDeniedException` thrown by the filter or method security are caught by an `@ExceptionHandler` and mapped to:
++
+[horizontal]
+REST::: `401 Unauthorized` or `403 Forbidden`
+CLI::: Exit code `1` + stderr message
+MCP::: `isError: true` with the error message in `content[].text`
+
+Secrets management::
+The `UserContext` is populated from inbound credentials (JWT). Outbound secrets (API keys for downstream calls) are injected via `@Value("${api.key}")` from `application.properties` or a vault integration — never from user-supplied input.
+
+== Summary: The Master Primitive in Java
+
+This approach lets you write the logic **once** and project it everywhere:
+
+[source,java]
+----
+@UnifiedTool(name = "get_report", description = "Generates a PDF report")
+public UnifiedResult<Report> execute(
+    @Param(desc = "Year of the report") int year,  // <1>
+    @Context UserContext user                       // <2>
+) throws ReportNotFoundException {                 // <3>
+    // Business logic here...
+}
+----
+<1> Reflected to: `--year` CLI flag, `?year=` query param, `arguments.year` JSON property.
+<2> Reflected to: local OS user (CLI), JWT claims (REST), `_meta.agent_id` (MCP).
+<3> Reflected to: exit code `1` + stderr (CLI), `404` response (REST), `isError: true` (MCP).
+
+Write once → expose as MCP Tool, REST endpoint, and Picocli CLI command simultaneously via Java Reflection auto-discovery.

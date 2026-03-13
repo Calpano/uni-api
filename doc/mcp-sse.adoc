@@ -1,0 +1,92 @@
+= MCP SSE Transport — Kitchen Sink Demo
+:toc: left
+
+`McpSseServer` implements the legacy SSE transport: clients open a persistent
+`GET /mcp/sse` stream and receive an `endpoint` event, then POST requests
+to that URL and receive responses as `message` events on the still-open stream.
+
+[source,java]
+----
+McpSseServer server = new McpSseServer(new KitchenSinkExecutor()).start(8080);
+----
+
+== Connect and get the session endpoint
+
+[source,bash]
+----
+# Terminal 1 — open the SSE stream (stays open)
+curl -N -H 'Accept: text/event-stream' http://localhost:8080/mcp/sse
+----
+
+You immediately receive:
+
+[source]
+----
+event: endpoint
+data: /mcp/message?sessionId=<uuid>
+----
+
+Note the `sessionId` from the `data:` line — every subsequent POST uses it.
+
+== Send requests (Terminal 2)
+
+Use the sessionId from the endpoint event.
+
+[source,bash]
+----
+SESSION="<uuid from above>"
+BASE="http://localhost:8080/mcp/message?sessionId=$SESSION"
+----
+
+=== tools/list
+
+[source,bash]
+----
+curl -s -X POST "$BASE" -H 'Content-Type: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/list","params":{},"id":1}'
+----
+
+Response arrives in Terminal 1:
+
+[source]
+----
+event: message
+data: {"jsonrpc":"2.0","result":{"tools":[...]},"id":1}
+----
+
+=== ping
+
+[source,bash]
+----
+curl -s -X POST "$BASE" -H 'Content-Type: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"ping","arguments":{}},"id":2}'
+----
+
+=== format
+
+[source,bash]
+----
+curl -s -X POST "$BASE" -H 'Content-Type: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"format","arguments":{"message":"hello","uppercase":true,"style":"markdown"}},"id":3}'
+----
+
+Terminal 1 receives: `data: {...,"text":"**HELLO**",...}`
+
+=== hash
+
+[source,bash]
+----
+curl -s -X POST "$BASE" -H 'Content-Type: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"hash","arguments":{"data":"aGVsbG8=","algorithm":"sha256"}},"id":4}'
+----
+
+=== POST to unknown session → 4xx
+
+[source,bash]
+----
+curl -s -o /dev/null -w '%{http_code}' \
+     -X POST 'http://localhost:8080/mcp/message?sessionId=nonexistent' \
+     -H 'Content-Type: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/list","params":{},"id":1}'
+# 400 (or 404)
+----

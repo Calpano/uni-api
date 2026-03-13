@@ -1,0 +1,162 @@
+= MCP Streamable HTTP Transport — Kitchen Sink Demo
+:toc: left
+
+`McpStreamableServer` implements the MCP 2025 Streamable HTTP transport:
+all requests and responses use a single `POST /mcp` endpoint.
+The server returns `application/json` by default; if the client sends
+`Accept: text/event-stream` it wraps the response in an SSE event instead.
+An `Mcp-Session-Id` header is returned on `initialize`.
+
+[source,java]
+----
+McpStreamableServer server = new McpStreamableServer(new KitchenSinkExecutor()).start(8080);
+----
+
+All examples below use `PORT=8080`.
+
+== initialize
+
+[source,bash]
+----
+curl -s -X POST http://localhost:$PORT/mcp \
+     -H 'Content-Type: application/json' \
+     -H 'Accept: application/json' \
+     -D - \
+     -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}},"id":1}'
+----
+
+[source]
+----
+HTTP/1.1 200 OK
+Mcp-Session-Id: <uuid>
+Content-Type: application/json
+
+{"jsonrpc":"2.0","result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"kitchen-sink","version":"2.0"}},"id":1}
+----
+
+== tools/list
+
+[source,bash]
+----
+curl -s -X POST http://localhost:$PORT/mcp \
+     -H 'Content-Type: application/json' -H 'Accept: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/list","params":{},"id":2}'
+----
+
+== ping
+
+[source,bash]
+----
+curl -s -X POST http://localhost:$PORT/mcp \
+     -H 'Content-Type: application/json' -H 'Accept: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"ping","arguments":{}},"id":3}'
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"pong"}],"isError":false},"id":3}
+----
+
+== echo
+
+[source,bash]
+----
+curl -s -X POST http://localhost:$PORT/mcp \
+     -H 'Content-Type: application/json' -H 'Accept: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"echo","arguments":{"text":"hello"}},"id":4}'
+----
+
+== format
+
+[source,bash]
+----
+curl -s -X POST http://localhost:$PORT/mcp \
+     -H 'Content-Type: application/json' -H 'Accept: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"format","arguments":{"message":"world","uppercase":true,"style":"html"}},"id":5}'
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"<p>WORLD</p>"}],"isError":false},"id":5}
+----
+
+== add
+
+[source,bash]
+----
+curl -s -X POST http://localhost:$PORT/mcp \
+     -H 'Content-Type: application/json' -H 'Accept: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"add","arguments":{"a":10,"b":5}},"id":6}'
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"15.0"}],"isError":false},"id":6}
+----
+
+== power
+
+[source,bash]
+----
+curl -s -X POST http://localhost:$PORT/mcp \
+     -H 'Content-Type: application/json' -H 'Accept: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"power","arguments":{"base":2,"exp":8}},"id":7}'
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"256"}],"isError":false},"id":7}
+----
+
+== hash
+
+[source,bash]
+----
+curl -s -X POST http://localhost:$PORT/mcp \
+     -H 'Content-Type: application/json' -H 'Accept: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"hash","arguments":{"data":"aGVsbG8=","algorithm":"sha1"}},"id":8}'
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"}],"isError":false},"id":8}
+----
+
+== upload
+
+[source,bash]
+----
+curl -s -X POST http://localhost:$PORT/mcp \
+     -H 'Content-Type: application/json' -H 'Accept: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"upload","arguments":{"content":"aGVsbG8=","filename":"hello.txt"}},"id":9}'
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"Accepted 5 bytes as '\''hello.txt'\''"}],"isError":false},"id":9}
+----
+
+== validate (failure → isError true)
+
+[source,bash]
+----
+curl -s -X POST http://localhost:$PORT/mcp \
+     -H 'Content-Type: application/json' -H 'Accept: application/json' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"validate","arguments":{"token":"readonly","scope":"admin"}},"id":10}'
+----
+[source,json]
+----
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"Error [AUTH_FAILED]: Token does not grant scope: admin"}],"isError":true},"id":10}
+----
+
+== SSE response mode
+
+Pass `Accept: text/event-stream` to receive the response wrapped in an SSE event:
+
+[source,bash]
+----
+curl -s -X POST http://localhost:$PORT/mcp \
+     -H 'Content-Type: application/json' \
+     -H 'Accept: text/event-stream' \
+     -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"ping","arguments":{}},"id":11}'
+----
+
+[source]
+----
+event: message
+data: {"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"pong"}],"isError":false},"id":11}
+----

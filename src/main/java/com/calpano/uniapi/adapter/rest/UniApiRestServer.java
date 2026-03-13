@@ -1,0 +1,100 @@
+package com.calpano.uniapi.adapter.rest;
+
+import com.calpano.uniapi.executor.ExecutionOutcome;
+import com.calpano.uniapi.executor.IExecutor;
+import com.calpano.uniapi.model.core.Operation;
+import com.calpano.uniapi.model.core.OperationError;
+import com.calpano.uniapi.model.core.OperationGroup;
+import com.calpano.uniapi.model.core.UniApiDefinition;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.javalin.Javalin;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+public class UniApiRestServer {
+
+    private final IExecutor executor;
+    private final ObjectMapper mapper = new ObjectMapper();
+    private Javalin app;
+
+    public UniApiRestServer(IExecutor executor) {
+        this.executor = executor;
+    }
+
+    public UniApiRestServer start(int port) {
+        app = Javalin.create(config -> config.showJavalinBanner = false);
+
+        app.get("/api/operations", ctx -> {
+            UniApiDefinition def = executor.definition();
+            List<String> names = new ArrayList<>();
+            collectOperationNames(def.operations(), def.groups(), names);
+            ctx.json(names);
+        });
+
+        app.post("/api/operations/{name}", ctx -> {
+            String opName = ctx.pathParam("name");
+            UniApiDefinition def = executor.definition();
+            Operation operation = findOperation(opName, def.operations(), def.groups());
+            if (operation == null) {
+                ctx.status(404);
+                ctx.json(Map.of("error", "Operation not found: " + opName));
+                return;
+            }
+            String body = ctx.body();
+            Map<String, Object> args;
+            if (body == null || body.isBlank()) {
+                args = new HashMap<>();
+            } else {
+                args = mapper.readValue(body, new TypeReference<Map<String, Object>>() {});
+            }
+            ExecutionOutcome outcome = executor.execute(operation, args);
+            if (outcome instanceof ExecutionOutcome.Success success) {
+                ctx.status(200);
+                ctx.json(Map.of("value", success.value()));
+            } else if (outcome instanceof ExecutionOutcome.Failure failure) {
+                OperationError error = failure.error();
+                int status = error.httpStatus().orElse(500);
+                ctx.status(status);
+                ctx.json(Map.of(
+                    "code", error.code(),
+                    "message", error.message()
+                ));
+            }
+        });
+
+        app.start(port);
+        return this;
+    }
+
+    public int port() {
+        return app.port();
+    }
+
+    public void stop() {
+        app.stop();
+    }
+
+    private void collectOperationNames(List<Operation> ops, List<OperationGroup> groups, List<String> names) {
+        for (Operation op : ops) {
+            names.add(op.name());
+        }
+        for (OperationGroup group : groups) {
+            collectOperationNames(group.operations(), group.nested(), names);
+        }
+    }
+
+    private Operation findOperation(String name, List<Operation> ops, List<OperationGroup> groups) {
+        for (Operation op : ops) {
+            if (op.name().equals(name)) return op;
+        }
+        for (OperationGroup group : groups) {
+            Operation found = findOperation(name, group.operations(), group.nested());
+            if (found != null) return found;
+        }
+        return null;
+    }
+}

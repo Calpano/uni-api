@@ -1,0 +1,470 @@
+{
+  "name" : "example-api",
+  "version" : "1.0.0",
+  "description" : "Full-featured example API exercising every ModelBuilder construct",
+  "groups" : [ {
+    "name" : "users",
+    "description" : "All user-related operations",
+    "nested" : [ {
+      "name" : "query",
+      "description" : "Read-only query operations",
+      "nested" : [ ],
+      "operations" : [ {
+        "name" : "listUsers",
+        "description" : "Return a paginated list of users",
+        "parameters" : [ {
+          "@type" : "flag",
+          "name" : "all",
+          "description" : "Include inactive users",
+          "allowNull" : false,
+          "source" : "COMMAND"
+        }, {
+          "@type" : "single",
+          "name" : "status",
+          "allowNull" : false,
+          "source" : "COMMAND",
+          "type" : {
+            "@type" : "string",
+            "enumValues" : [ "active", "inactive", "pending" ]
+          }
+        }, {
+          "@type" : "list",
+          "name" : "tags",
+          "description" : "One or more tags",
+          "allowNull" : false,
+          "source" : "COMMAND",
+          "shortAlias" : "t",
+          "itemType" : {
+            "@type" : "string",
+            "maxLength" : 32,
+            "enumValues" : [ ]
+          },
+          "minSize" : 0,
+          "maxSize" : 10
+        } ],
+        "result" : {
+          "type" : {
+            "@type" : "array",
+            "minItems" : 0,
+            "maxItems" : 20,
+            "contents" : [ {
+              "@type" : "positional",
+              "name" : "tag",
+              "allowNull" : false,
+              "source" : "COMMAND",
+              "position" : 0,
+              "type" : {
+                "@type" : "string",
+                "maxLength" : 32,
+                "enumValues" : [ ]
+              }
+            } ]
+          },
+          "streaming" : false
+        },
+        "errors" : [ {
+          "code" : "UNAUTHORIZED",
+          "message" : "Authentication required",
+          "httpStatus" : 401,
+          "exitCode" : 2,
+          "mcpIsError" : true
+        }, {
+          "code" : "INTERNAL_ERROR",
+          "message" : "Unexpected server error",
+          "httpStatus" : 500,
+          "exitCode" : 128,
+          "mcpIsError" : true
+        } ]
+      }, {
+        "name" : "getUser",
+        "description" : "Fetch a single user by name",
+        "parameters" : [ {
+          "@type" : "single",
+          "name" : "name",
+          "allowNull" : false,
+          "source" : "COMMAND",
+          "shortAlias" : "n",
+          "type" : {
+            "@type" : "string",
+            "minLength" : 1,
+            "maxLength" : 64,
+            "pattern" : "^[a-zA-Z0-9_-]+$",
+            "enumValues" : [ ]
+          }
+        } ],
+        "result" : {
+          "type" : {
+            "@type" : "object",
+            "additionalProperties" : true,
+            "properties" : [ {
+              "@type" : "single",
+              "name" : "key",
+              "allowNull" : false,
+              "source" : "COMMAND",
+              "type" : {
+                "@type" : "string",
+                "enumValues" : [ ]
+              }
+            }, {
+              "@type" : "single",
+              "name" : "value",
+              "allowNull" : false,
+              "source" : "COMMAND",
+              "type" : {
+                "@type" : "string",
+                "enumValues" : [ ]
+              }
+            } ]
+          },
+          "streaming" : false
+        },
+        "errors" : [ {
+          "code" : "NOT_FOUND",
+          "message" : "Resource not found",
+          "httpStatus" : 404,
+          "exitCode" : 1,
+          "mcpIsError" : false
+        }, {
+          "code" : "UNAUTHORIZED",
+          "message" : "Authentication required",
+          "httpStatus" : 401,
+          "exitCode" : 2,
+          "mcpIsError" : true
+        } ]
+      }, {
+        "name" : "countUsers",
+        "description" : "Return the total user count",
+        "parameters" : [ ],
+        "result" : {
+          "type" : {
+            "@type" : "integer",
+            "enumValues" : [ ]
+          },
+          "streaming" : false
+        },
+        "errors" : [ {
+          "code" : "INTERNAL_ERROR",
+          "message" : "Unexpected server error",
+          "httpStatus" : 500,
+          "exitCode" : 128,
+          "mcpIsError" : true
+        } ]
+      } ]
+    }, {
+      "name" : "admin",
+      "description" : "Administrative operations requiring elevated permissions",
+      "nested" : [ ],
+      "operations" : [ {
+        "name" : "createUser",
+        "description" : "Create a new user account",
+        "parameters" : [ {
+          "@type" : "single",
+          "name" : "name",
+          "allowNull" : false,
+          "source" : "COMMAND",
+          "type" : {
+            "@type" : "string",
+            "minLength" : 1,
+            "maxLength" : 64,
+            "pattern" : "^[a-zA-Z0-9_-]+$",
+            "enumValues" : [ ]
+          }
+        }, {
+          "@type" : "single",
+          "name" : "score",
+          "allowNull" : false,
+          "source" : "COMMAND",
+          "type" : {
+            "@type" : "number",
+            "minValue" : 0.0,
+            "maxValue" : 100.0,
+            "enumValues" : [ ]
+          }
+        }, {
+          "@type" : "single",
+          "name" : "rating",
+          "allowNull" : false,
+          "source" : "COMMAND",
+          "type" : {
+            "@type" : "number",
+            "enumValues" : [ 1.0, 2.0, 3.0, 4.0, 5.0 ]
+          }
+        }, {
+          "@type" : "single",
+          "name" : "active",
+          "allowNull" : false,
+          "source" : "COMMAND",
+          "type" : {
+            "@type" : "boolean"
+          }
+        }, {
+          "@type" : "single",
+          "name" : "meta",
+          "allowNull" : false,
+          "source" : "COMMAND",
+          "type" : {
+            "@type" : "object",
+            "additionalProperties" : true,
+            "properties" : [ {
+              "@type" : "single",
+              "name" : "key",
+              "allowNull" : false,
+              "source" : "COMMAND",
+              "type" : {
+                "@type" : "string",
+                "enumValues" : [ ]
+              }
+            }, {
+              "@type" : "single",
+              "name" : "value",
+              "allowNull" : false,
+              "source" : "COMMAND",
+              "type" : {
+                "@type" : "string",
+                "enumValues" : [ ]
+              }
+            } ]
+          }
+        }, {
+          "@type" : "list",
+          "name" : "tags",
+          "description" : "One or more tags",
+          "allowNull" : false,
+          "source" : "COMMAND",
+          "shortAlias" : "t",
+          "itemType" : {
+            "@type" : "string",
+            "maxLength" : 32,
+            "enumValues" : [ ]
+          },
+          "minSize" : 0,
+          "maxSize" : 10
+        } ],
+        "result" : {
+          "type" : {
+            "@type" : "string",
+            "minLength" : 1,
+            "maxLength" : 64,
+            "pattern" : "^[a-zA-Z0-9_-]+$",
+            "enumValues" : [ ]
+          },
+          "streaming" : false
+        },
+        "errors" : [ {
+          "code" : "BAD_REQUEST",
+          "message" : "Invalid input",
+          "httpStatus" : 400,
+          "exitCode" : 4,
+          "mcpIsError" : false
+        }, {
+          "code" : "UNAUTHORIZED",
+          "message" : "Authentication required",
+          "httpStatus" : 401,
+          "exitCode" : 2,
+          "mcpIsError" : true
+        }, {
+          "code" : "FORBIDDEN",
+          "message" : "Insufficient permissions",
+          "httpStatus" : 403,
+          "exitCode" : 3,
+          "mcpIsError" : false
+        }, {
+          "code" : "INTERNAL_ERROR",
+          "message" : "Unexpected server error",
+          "httpStatus" : 500,
+          "exitCode" : 128,
+          "mcpIsError" : true
+        } ]
+      }, {
+        "name" : "uploadAvatar",
+        "description" : "Upload a user's avatar image",
+        "parameters" : [ {
+          "@type" : "single",
+          "name" : "name",
+          "allowNull" : false,
+          "source" : "COMMAND",
+          "type" : {
+            "@type" : "string",
+            "minLength" : 1,
+            "maxLength" : 64,
+            "pattern" : "^[a-zA-Z0-9_-]+$",
+            "enumValues" : [ ]
+          }
+        }, {
+          "@type" : "single",
+          "name" : "avatar",
+          "allowNull" : false,
+          "source" : "COMMAND",
+          "type" : {
+            "@type" : "blob",
+            "encodings" : [ "BASE64", "MULTIPART", "FILE_PATH" ],
+            "contentType" : "image/*"
+          }
+        } ],
+        "result" : {
+          "type" : {
+            "@type" : "blob",
+            "encodings" : [ "BASE64", "MULTIPART", "FILE_PATH" ],
+            "contentType" : "image/*"
+          },
+          "streaming" : false,
+          "contentType" : "image/png"
+        },
+        "errors" : [ {
+          "code" : "NOT_FOUND",
+          "message" : "Resource not found",
+          "httpStatus" : 404,
+          "exitCode" : 1,
+          "mcpIsError" : false
+        }, {
+          "code" : "BAD_REQUEST",
+          "message" : "Invalid input",
+          "httpStatus" : 400,
+          "exitCode" : 4,
+          "mcpIsError" : false
+        } ],
+        "authOverride" : {
+          "@type" : "apiKey",
+          "headerName" : "X-Api-Key",
+          "queryParam" : "api_key"
+        }
+      } ]
+    } ],
+    "operations" : [ {
+      "name" : "streamLogs",
+      "description" : "Stream log output for a user session",
+      "parameters" : [ {
+        "@type" : "flag",
+        "name" : "verbose",
+        "description" : "Enable verbose output",
+        "allowNull" : false,
+        "source" : "COMMAND",
+        "shortAlias" : "v"
+      }, {
+        "@type" : "flag",
+        "name" : "dry-run",
+        "description" : "Skip side effects",
+        "allowNull" : false,
+        "source" : "COMMAND"
+      }, {
+        "@type" : "single",
+        "name" : "branch",
+        "description" : "Target branch name",
+        "allowNull" : false,
+        "source" : "COMMAND",
+        "shortAlias" : "b",
+        "type" : {
+          "@type" : "string",
+          "minLength" : 1,
+          "maxLength" : 64,
+          "pattern" : "^[a-zA-Z0-9_-]+$",
+          "enumValues" : [ ]
+        }
+      }, {
+        "@type" : "single",
+        "name" : "stdin",
+        "description" : "Standard input stream",
+        "allowNull" : false,
+        "source" : "CONTEXT_INJECTED",
+        "type" : {
+          "@type" : "streamIn"
+        }
+      }, {
+        "@type" : "single",
+        "name" : "stdout",
+        "description" : "Standard output stream",
+        "allowNull" : false,
+        "source" : "CONTEXT_INJECTED",
+        "type" : {
+          "@type" : "streamOut"
+        }
+      }, {
+        "@type" : "positional",
+        "name" : "source",
+        "description" : "Source path or identifier",
+        "allowNull" : false,
+        "source" : "COMMAND",
+        "position" : 0,
+        "type" : {
+          "@type" : "string",
+          "minLength" : 1,
+          "maxLength" : 64,
+          "pattern" : "^[a-zA-Z0-9_-]+$",
+          "enumValues" : [ ]
+        }
+      }, {
+        "@type" : "positional",
+        "name" : "dest",
+        "description" : "Destination path or identifier",
+        "allowNull" : false,
+        "source" : "COMMAND",
+        "position" : 1,
+        "type" : {
+          "@type" : "string",
+          "minLength" : 1,
+          "maxLength" : 64,
+          "pattern" : "^[a-zA-Z0-9_-]+$",
+          "enumValues" : [ ]
+        }
+      }, {
+        "@type" : "single",
+        "name" : "token",
+        "description" : "Bearer token",
+        "allowNull" : false,
+        "source" : "AUTH",
+        "type" : {
+          "@type" : "secret",
+          "enumValues" : [ ],
+          "delivery" : [ "ENV_VAR", "HEADER" ]
+        }
+      } ],
+      "result" : {
+        "type" : {
+          "@type" : "string",
+          "enumValues" : [ ]
+        },
+        "streaming" : true,
+        "contentType" : "text/event-stream"
+      },
+      "errors" : [ {
+        "code" : "UNAUTHORIZED",
+        "message" : "Authentication required",
+        "httpStatus" : 401,
+        "exitCode" : 2,
+        "mcpIsError" : true
+      }, {
+        "code" : "INTERNAL_ERROR",
+        "message" : "Unexpected server error",
+        "httpStatus" : 500,
+        "exitCode" : 128,
+        "mcpIsError" : true
+      } ],
+      "authOverride" : {
+        "@type" : "bearer",
+        "issuer" : "https://auth.example.com",
+        "audience" : "my-api"
+      }
+    } ]
+  } ],
+  "operations" : [ {
+    "name" : "ping",
+    "description" : "Health check returning server status",
+    "parameters" : [ ],
+    "result" : {
+      "type" : {
+        "@type" : "string",
+        "enumValues" : [ ]
+      },
+      "streaming" : false,
+      "contentType" : "text/plain"
+    },
+    "errors" : [ ]
+  } ],
+  "defaultAuth" : {
+    "@type" : "oauth",
+    "authUrl" : "https://auth.example.com/authorize",
+    "tokenUrl" : "https://auth.example.com/token",
+    "scopes" : [ "read:users", "write:users" ],
+    "pkce" : true
+  }
+}

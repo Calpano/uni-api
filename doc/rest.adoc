@@ -1,0 +1,144 @@
+= REST Access — Kitchen Sink Demo
+:toc: left
+
+The `KitchenSinkExecutor` is exposed via `UniApiRestServer` (Javalin).
+
+[source,java]
+----
+UniApiRestServer server = new UniApiRestServer(new KitchenSinkExecutor()).start(8080);
+----
+
+Two endpoints are generated automatically from the definition:
+
+* `GET /api/operations` — lists all operation names
+* `POST /api/operations/{name}` — executes the named operation; body is a JSON object of arguments
+
+== List all operations
+
+[source,bash]
+----
+curl http://localhost:8080/api/operations
+----
+
+[source,json]
+----
+["ping","echo","format","add","power","hash","upload","validate"]
+----
+
+== ping
+
+[source,bash]
+----
+curl -s -X POST http://localhost:8080/api/operations/ping \
+     -H 'Content-Type: application/json' -d '{}'
+----
+[source,json]
+----
+{"value":"pong"}
+----
+
+== echo (positional by name)
+
+[source,bash]
+----
+curl -s -X POST http://localhost:8080/api/operations/echo \
+     -H 'Content-Type: application/json' \
+     -d '{"text":"hello REST"}'
+----
+[source,json]
+----
+{"value":"hello REST"}
+----
+
+== format (flag, list, enum)
+
+[source,bash]
+----
+curl -s -X POST http://localhost:8080/api/operations/format \
+     -H 'Content-Type: application/json' \
+     -d '{"message":"world","uppercase":true,"prefixes":[">>","!!"],"style":"markdown"}'
+----
+[source,json]
+----
+{"value":"**>> !! WORLD**"}
+----
+
+== add (number positionals)
+
+[source,bash]
+----
+curl -s -X POST http://localhost:8080/api/operations/add \
+     -H 'Content-Type: application/json' \
+     -d '{"a":3.5,"b":1.5}'
+----
+[source,json]
+----
+{"value":5.0}
+----
+
+== power (integer Singles, nested group)
+
+[source,bash]
+----
+curl -s -X POST http://localhost:8080/api/operations/power \
+     -H 'Content-Type: application/json' \
+     -d '{"base":2,"exp":8}'
+----
+[source,json]
+----
+{"value":"256"}
+----
+
+== hash (blob + algorithm enum)
+
+`data` is the base64 encoding of the bytes to hash.
+
+[source,bash]
+----
+curl -s -X POST http://localhost:8080/api/operations/hash \
+     -H 'Content-Type: application/json' \
+     -d '{"data":"aGVsbG8=","algorithm":"sha256"}'
+----
+[source,json]
+----
+{"value":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}
+----
+
+== upload (blob + filename pattern)
+
+[source,bash]
+----
+curl -s -X POST http://localhost:8080/api/operations/upload \
+     -H 'Content-Type: application/json' \
+     -d '{"content":"aGVsbG8=","filename":"hello.txt"}'
+----
+[source,json]
+----
+{"value":"Accepted 5 bytes as 'hello.txt'"}
+----
+
+== validate (secret token + scope enum)
+
+Success (token string contains the required scope word):
+
+[source,bash]
+----
+curl -s -X POST http://localhost:8080/api/operations/validate \
+     -H 'Content-Type: application/json' \
+     -d '{"token":"mytoken-write-key","scope":"write"}'
+----
+[source,json]
+----
+{"value":"Token valid for scope: write"}
+----
+
+Failure → HTTP 401:
+
+[source,bash]
+----
+curl -s -o /dev/null -w '%{http_code}' \
+     -X POST http://localhost:8080/api/operations/validate \
+     -H 'Content-Type: application/json' \
+     -d '{"token":"readonly","scope":"admin"}'
+# 401
+----
