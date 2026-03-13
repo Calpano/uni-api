@@ -1,0 +1,341 @@
+package com.calpano.uniapi.executor;
+
+import io.javalin.Javalin;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+
+import static com.google.common.truth.Truth.assertThat;
+
+/**
+ * Starts a tiny Javalin "remote" server and exercises {@link RemoteRestExecutor} against it.
+ * The executor is configured with an inline OpenAPI 3.x YAML spec that matches the server's routes.
+ */
+class RemoteRestExecutorTest {
+
+    // ── mock remote API ───────────────────────────────────────────────────────
+
+    private static Javalin mockServer;
+    private static int port;
+
+    @BeforeAll
+    static void startMockServer() {
+        mockServer = Javalin.create(cfg -> cfg.showJavalinBanner = false);
+
+        // GET /greet?name=Alice  →  {"greeting":"Hello, Alice!"}
+        mockServer.get("/greet", ctx -> {
+            String name = ctx.queryParam("name");
+            ctx.json(Map.of("greeting", "Hello, " + (name != null ? name : "World") + "!"));
+        });
+
+        // POST /echo  body:{"text":"..."}  →  {"echo":"..."}
+        mockServer.post("/echo", ctx -> {
+            var body = ctx.bodyAsClass(Map.class);
+            ctx.json(Map.of("echo", body.getOrDefault("text", "")));
+        });
+
+        // GET /numbers/add?a=3&b=4  →  {"result":7.0}
+        mockServer.get("/numbers/add", ctx -> {
+            double a = Double.parseDouble(ctx.queryParamAsClass("a", String.class).getOrDefault("0"));
+            double b = Double.parseDouble(ctx.queryParamAsClass("b", String.class).getOrDefault("0"));
+            ctx.json(Map.of("result", a + b));
+        });
+
+        // GET /users/{id}  →  {"id":"42","name":"User 42"}
+        mockServer.get("/users/{id}", ctx -> {
+            String id = ctx.pathParam("id");
+            ctx.json(Map.of("id", id, "name", "User " + id));
+        });
+
+        // PUT /users/{id}  body:{"name":"..."}  →  {"id":"...","name":"..."}
+        mockServer.put("/users/{id}", ctx -> {
+            String id = ctx.pathParam("id");
+            var body = ctx.bodyAsClass(Map.class);
+            ctx.json(Map.of("id", id, "name", body.getOrDefault("name", "")));
+        });
+
+        // DELETE /items/{id}  →  404
+        mockServer.delete("/items/{id}", ctx -> ctx.status(404).result("Not found"));
+
+        // GET /secure  header: X-Api-Key  →  200 or 401
+        mockServer.get("/secure", ctx -> {
+            String key = ctx.header("X-Api-Key");
+            if ("secret".equals(key)) {
+                ctx.json(Map.of("data", "classified"));
+            } else {
+                ctx.status(401).result("Unauthorized");
+            }
+        });
+
+        mockServer.start(0);
+        port = mockServer.port();
+    }
+
+    @AfterAll
+    static void stopMockServer() { mockServer.stop(); }
+
+    // ── OpenAPI spec (matches mock server exactly) ────────────────────────────
+
+    private static final String SPEC = """
+            openapi: "3.0.3"
+            info:
+              title: mock-api
+              version: "1.0"
+            paths:
+              /greet:
+                get:
+                  operationId: greet
+                  summary: Returns a greeting
+                  parameters:
+                    - name: name
+                      in: query
+                      schema:
+                        type: string
+                  responses:
+                    "200":
+                      description: OK
+              /echo:
+                post:
+                  operationId: echo
+                  summary: Echoes the input text
+                  requestBody:
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            text:
+                              type: string
+                  responses:
+                    "200":
+                      description: OK
+              /numbers/add:
+                get:
+                  operationId: add
+                  summary: Adds two numbers
+                  parameters:
+                    - name: a
+                      in: query
+                      schema:
+                        type: number
+                    - name: b
+                      in: query
+                      schema:
+                        type: number
+                  responses:
+                    "200":
+                      description: OK
+              /users/{id}:
+                get:
+                  operationId: getUser
+                  summary: Fetch a user by id
+                  parameters:
+                    - name: id
+                      in: path
+                      required: true
+                      schema:
+                        type: string
+                  responses:
+                    "200":
+                      description: OK
+                put:
+                  operationId: updateUser
+                  summary: Update a user
+                  parameters:
+                    - name: id
+                      in: path
+                      required: true
+                      schema:
+                        type: string
+                  requestBody:
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            name:
+                              type: string
+                  responses:
+                    "200":
+                      description: OK
+              /items/{id}:
+                delete:
+                  operationId: deleteItem
+                  parameters:
+                    - name: id
+                      in: path
+                      required: true
+                      schema:
+                        type: string
+                  responses:
+                    "404":
+                      description: Not found
+              /secure:
+                get:
+                  operationId: secure
+                  summary: Requires X-Api-Key header
+                  parameters:
+                    - name: X-Api-Key
+                      in: header
+                      schema:
+                        type: string
+                  responses:
+                    "200":
+                      description: OK
+            """;
+
+    private RemoteRestExecutor executor() {
+        return new RemoteRestExecutor(SPEC, "http://localhost:" + port);
+    }
+
+    // ── definition ────────────────────────────────────────────────────────────
+
+    @Test
+    void definition_titleAndVersion() {
+        var def = executor().definition();
+        assertThat(def.name()).isEqualTo("mock-api");
+        assertThat(def.version()).isEqualTo("1.0");
+    }
+
+    @Test
+    void definition_containsAllOperations() {
+        var def = executor().definition();
+        var names = def.operations().stream().map(o -> o.name()).toList();
+        assertThat(names).containsAtLeast("greet", "echo", "add", "getUser",
+                "updateUser", "deleteItem", "secure");
+    }
+
+    @Test
+    void definition_greetHasNameParam() {
+        var def = executor().definition();
+        var greet = def.operations().stream().filter(o -> o.name().equals("greet")).findFirst().orElseThrow();
+        assertThat(greet.parameters()).hasSize(1);
+        assertThat(greet.parameters().get(0).name()).isEqualTo("name");
+    }
+
+    // ── GET with query params ─────────────────────────────────────────────────
+
+    @Test
+    void greet_withName() {
+        var ex = executor();
+        var op = findOp(ex, "greet");
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("name", "Alice"));
+        assertThat(result.value().toString()).contains("Hello, Alice!");
+    }
+
+    @Test
+    void greet_withoutName() {
+        var ex = executor();
+        var op = findOp(ex, "greet");
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of());
+        assertThat(result.value().toString()).contains("Hello, World!");
+    }
+
+    @Test
+    void add_twoNumbers() {
+        var ex = executor();
+        var op = findOp(ex, "add");
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("a", "3", "b", "4"));
+        assertThat(result.value().toString()).contains("7.0");
+    }
+
+    // ── POST with request body ────────────────────────────────────────────────
+
+    @Test
+    void echo_text() {
+        var ex = executor();
+        var op = findOp(ex, "echo");
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("text", "hello world"));
+        assertThat(result.value().toString()).contains("hello world");
+    }
+
+    // ── GET with path param ───────────────────────────────────────────────────
+
+    @Test
+    void getUser_byId() {
+        var ex = executor();
+        var op = findOp(ex, "getUser");
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("id", "42"));
+        assertThat(result.value().toString()).contains("\"id\"");
+        assertThat(result.value().toString()).contains("42");
+    }
+
+    // ── PUT with path param + body ────────────────────────────────────────────
+
+    @Test
+    void updateUser_pathAndBody() {
+        var ex = executor();
+        var op = findOp(ex, "updateUser");
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("id", "7", "name", "Bob"));
+        assertThat(result.value().toString()).contains("Bob");
+        assertThat(result.value().toString()).contains("7");
+    }
+
+    // ── DELETE → 4xx failure ──────────────────────────────────────────────────
+
+    @Test
+    void deleteItem_returns404Failure() {
+        var ex = executor();
+        var op = findOp(ex, "deleteItem");
+        var result = ex.execute(op, Map.of("id", "99"));
+        assertThat(result).isInstanceOf(ExecutionOutcome.Failure.class);
+        var failure = (ExecutionOutcome.Failure) result;
+        assertThat(failure.error().code()).isEqualTo("HTTP_404");
+    }
+
+    // ── GET with header param ─────────────────────────────────────────────────
+
+    @Test
+    void secure_withValidKey() {
+        var ex = executor();
+        var op = findOp(ex, "secure");
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("X-Api-Key", "secret"));
+        assertThat(result.value().toString()).contains("classified");
+    }
+
+    @Test
+    void secure_withWrongKey_returns401Failure() {
+        var ex = executor();
+        var op = findOp(ex, "secure");
+        var result = ex.execute(op, Map.of("X-Api-Key", "wrong"));
+        assertThat(result).isInstanceOf(ExecutionOutcome.Failure.class);
+        assertThat(((ExecutionOutcome.Failure) result).error().code()).isEqualTo("HTTP_401");
+    }
+
+    // ── JSON spec (alternative to YAML) ──────────────────────────────────────
+
+    @Test
+    void jsonSpec_parsedCorrectly() {
+        String jsonSpec = """
+                {
+                  "openapi": "3.0.3",
+                  "info": { "title": "json-api", "version": "2.0" },
+                  "paths": {
+                    "/greet": {
+                      "get": {
+                        "operationId": "greet",
+                        "parameters": [{ "name": "name", "in": "query",
+                                         "schema": { "type": "string" } }],
+                        "responses": { "200": { "description": "OK" } }
+                      }
+                    }
+                  }
+                }
+                """;
+        var ex = new RemoteRestExecutor(jsonSpec, "http://localhost:" + port);
+        assertThat(ex.definition().name()).isEqualTo("json-api");
+        var op = findOp(ex, "greet");
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("name", "JSON"));
+        assertThat(result.value().toString()).contains("Hello, JSON!");
+    }
+
+    // ── helper ────────────────────────────────────────────────────────────────
+
+    private static com.calpano.uniapi.model.core.Operation findOp(RemoteRestExecutor ex, String name) {
+        return ex.definition().operations().stream()
+                .filter(o -> o.name().equals(name))
+                .findFirst().orElseThrow(() -> new AssertionError("op not found: " + name));
+    }
+}

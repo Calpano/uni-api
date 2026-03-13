@@ -11,13 +11,18 @@ import com.calpano.uniapi.model.param.ListParam;
 import com.calpano.uniapi.model.param.NamedParameter;
 import com.calpano.uniapi.model.param.Parameter;
 import com.calpano.uniapi.model.param.Positional;
+import com.calpano.uniapi.model.param.SecretDelivery;
+import com.calpano.uniapi.model.param.SecretType;
 import com.calpano.uniapi.model.param.Single;
+import com.calpano.uniapi.model.param.StreamIn;
 import picocli.CommandLine;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Model.ISetter;
 import picocli.CommandLine.Model.OptionSpec;
 import picocli.CommandLine.Model.PositionalParamSpec;
 
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.util.HashMap;
 import java.util.List;
@@ -28,11 +33,18 @@ public class UniApiCliRunner {
     private final IExecutor executor;
     private final PrintWriter out;
     private final PrintWriter err;
+    /** Used to resolve {@code -} (stdin sentinel) for {@link StreamIn} parameters. */
+    private final InputStream in;
 
     public UniApiCliRunner(IExecutor executor, PrintWriter out, PrintWriter err) {
+        this(executor, out, err, System.in);
+    }
+
+    public UniApiCliRunner(IExecutor executor, PrintWriter out, PrintWriter err, InputStream in) {
         this.executor = executor;
         this.out = out;
         this.err = err;
+        this.in = in;
     }
 
     public int run(String... args) {
@@ -95,12 +107,30 @@ public class UniApiCliRunner {
                 subSpec.add(builder.build());
 
             } else if (param instanceof Single single) {
-                ISetter setter = buildSetter(argsMap, single.name());
-                OptionSpec.Builder builder = OptionSpec.builder("--" + single.name())
-                        .type(String.class)
-                        .setter(setter);
-                single.shortAlias().ifPresent(alias -> builder.names("--" + single.name(), "-" + alias));
-                subSpec.add(builder.build());
+                if (single.type() instanceof StreamIn) {
+                    // Accept a file path or "-" for stdin; resolve to InputStream in the setter.
+                    subSpec.add(OptionSpec.builder("--" + single.name())
+                            .type(String.class)
+                            .paramLabel("<file|->")
+                            .description("Path to input file, or - to read from stdin")
+                            .setter(buildStreamSetter(argsMap, single.name()))
+                            .build());
+                } else {
+                    boolean isPromptSecret = single.type() instanceof SecretType secret
+                            && secret.delivery().contains(SecretDelivery.PROMPT);
+                    OptionSpec.Builder builder = OptionSpec.builder("--" + single.name())
+                            .type(String.class)
+                            .setter(isPromptSecret
+                                    ? buildPasswordSetter(argsMap, single.name())
+                                    : buildSetter(argsMap, single.name()));
+                    if (isPromptSecret) {
+                        builder.paramLabel("<value|->")
+                               .description("Secret value, or - to read masked from stdin");
+                    }
+                    single.shortAlias().ifPresent(alias ->
+                            builder.names("--" + single.name(), "-" + alias));
+                    subSpec.add(builder.build());
+                }
 
             } else if (param instanceof ListParam listParam) {
                 ISetter setter = buildSetter(argsMap, listParam.name());
@@ -108,20 +138,29 @@ public class UniApiCliRunner {
                         .type(String[].class)
                         .arity("0..*")
                         .setter(setter);
-                listParam.shortAlias().ifPresent(alias -> builder.names("--" + listParam.name(), "-" + alias));
+                listParam.shortAlias().ifPresent(alias ->
+                        builder.names("--" + listParam.name(), "-" + alias));
                 subSpec.add(builder.build());
 
             } else if (param instanceof Positional positional) {
                 String key = positional.name().isEmpty()
                         ? "#" + positional.position()
                         : positional.name();
-                ISetter setter = buildSetter(argsMap, key);
-                subSpec.add(PositionalParamSpec.builder()
-                        .paramLabel(positional.name().isEmpty() ? "#" + positional.position() : positional.name())
-                        .index(String.valueOf(positional.position()))
-                        .type(String.class)
-                        .setter(setter)
-                        .build());
+                if (positional.type() instanceof StreamIn) {
+                    subSpec.add(PositionalParamSpec.builder()
+                            .paramLabel("<file|->")
+                            .index(String.valueOf(positional.position()))
+                            .type(String.class)
+                            .setter(buildStreamSetter(argsMap, key))
+                            .build());
+                } else {
+                    subSpec.add(PositionalParamSpec.builder()
+                            .paramLabel(positional.name().isEmpty() ? "#" + positional.position() : positional.name())
+                            .index(String.valueOf(positional.position()))
+                            .type(String.class)
+                            .setter(buildSetter(argsMap, key))
+                            .build());
+                }
             }
         }
 
@@ -134,6 +173,53 @@ public class UniApiCliRunner {
             @SuppressWarnings("unchecked")
             public <T> T set(T value) throws Exception {
                 if (value != null) argsMap.put(key, value);
+                return value;
+            }
+        };
+    }
+
+    /**
+     * Setter for {@link SecretType} parameters with {@link SecretDelivery#PROMPT} delivery.
+     * Accepts an inline value or {@code "-"} to read from {@link #in}.
+     * When reading from a real terminal {@code in} should be the raw stdin, and the caller
+     * is responsible for disabling echo (e.g. via {@code stty -echo}).  In tests, pass a
+     * {@link java.io.ByteArrayInputStream} containing the secret followed by a newline.
+     */
+    private ISetter buildPasswordSetter(Map<String, Object> argsMap, String key) {
+        return new ISetter() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T> T set(T value) throws Exception {
+                if (value != null) {
+                    String raw = value.toString();
+                    if ("-".equals(raw)) {
+                        // Read one line from the injected stream (terminal echo disabled externally).
+                        String secret = new java.io.BufferedReader(
+                                new java.io.InputStreamReader(in)).readLine();
+                        if (secret != null) argsMap.put(key, secret);
+                    } else {
+                        argsMap.put(key, raw);
+                    }
+                }
+                return value;
+            }
+        };
+    }
+
+    /**
+     * Setter for {@link StreamIn} parameters. Accepts a file path or {@code "-"} (stdin).
+     * Resolves the string to an {@link InputStream} stored in {@code argsMap}.
+     */
+    private ISetter buildStreamSetter(Map<String, Object> argsMap, String key) {
+        return new ISetter() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T> T set(T value) throws Exception {
+                if (value != null) {
+                    String path = value.toString();
+                    InputStream stream = "-".equals(path) ? in : new FileInputStream(path);
+                    argsMap.put(key, stream);
+                }
                 return value;
             }
         };

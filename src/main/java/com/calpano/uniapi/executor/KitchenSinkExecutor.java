@@ -8,6 +8,7 @@ import com.calpano.uniapi.model.param.BlobEncoding;
 import com.calpano.uniapi.model.param.ParameterSource;
 import com.calpano.uniapi.model.param.SecretDelivery;
 
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.security.MessageDigest;
 import java.util.Base64;
@@ -35,6 +36,7 @@ public class KitchenSinkExecutor implements IExecutor {
     public static final String OP_PING     = "ping";
     public static final String OP_ECHO     = "echo";
     public static final String OP_FORMAT   = "format";
+    public static final String OP_WC       = "wc";
     public static final String OP_ADD      = "add";
     public static final String OP_POWER    = "power";
     public static final String OP_HASH     = "hash";
@@ -72,6 +74,17 @@ public class KitchenSinkExecutor implements IExecutor {
                         .contentType("text/plain")
                         .build())
                 .error(error(ERR_INVALID, "Text argument is required")
+                        .httpStatus(400).exitCode(2).mcpIsError(true).build())
+                .build();
+
+        // ── group text: wc (StreamIn — word count from a stream) ─────────────
+        var wcOp = operation(OP_WC)
+                .description("Counts words read from a stream (file or stdin)")
+                .param(single("input", streamIn())
+                        .description("Input stream: file path or - for stdin")
+                        .build())
+                .result(result(integerType()).contentType("text/plain").build())
+                .error(error(ERR_INVALID, "Could not read input stream")
                         .httpStatus(400).exitCode(2).mcpIsError(true).build())
                 .build();
 
@@ -202,6 +215,7 @@ public class KitchenSinkExecutor implements IExecutor {
 
         var textGroup = group("text")
                 .description("Text processing")
+                .operation(wcOp)
                 .operation(formatOp)
                 .build();
 
@@ -243,6 +257,7 @@ public class KitchenSinkExecutor implements IExecutor {
             case OP_PING     -> new ExecutionOutcome.Success("pong");
             case OP_ECHO     -> execEcho(args);
             case OP_FORMAT   -> execFormat(args);
+            case OP_WC       -> execWc(args);
             case OP_ADD      -> execAdd(args);
             case OP_POWER    -> execPower(args);
             case OP_HASH     -> execHash(args);
@@ -281,6 +296,22 @@ public class KitchenSinkExecutor implements IExecutor {
             default         -> out;
         };
         return new ExecutionOutcome.Success(result);
+    }
+
+    private ExecutionOutcome execWc(Map<String, Object> args) {
+        Object input = args.get("input");
+        if (input == null) return failure(ERR_INVALID, "input argument required", 2);
+        try {
+            String content = input instanceof InputStream stream
+                    ? new String(stream.readAllBytes())
+                    : input.toString();
+            long words = java.util.Arrays.stream(content.trim().split("\\s+"))
+                    .filter(s -> !s.isEmpty())
+                    .count();
+            return new ExecutionOutcome.Success(words);
+        } catch (Exception e) {
+            return failure(ERR_INVALID, "Failed to read input: " + e.getMessage(), 2);
+        }
     }
 
     private ExecutionOutcome execAdd(Map<String, Object> args) {

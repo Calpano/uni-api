@@ -116,6 +116,15 @@ class KitchenSinkRestTest {
         assertThat(resp.body()).contains("hi");
     }
 
+    // ── wc (StreamIn as plain string over REST) ───────────────────────────────
+
+    @Test
+    void wc_countWords() throws Exception {
+        var resp = post("wc", "{\"input\":\"hello world foo\"}");
+        assertThat(resp.statusCode()).isEqualTo(200);
+        assertThat(resp.body()).contains("3");
+    }
+
     // ── add ───────────────────────────────────────────────────────────────────
 
     @Test

@@ -8,6 +8,7 @@ import com.calpano.uniapi.model.core.OperationGroup;
 import com.calpano.uniapi.model.core.UniApiDefinition;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.javalin.Javalin;
 
 import java.util.ArrayList;
@@ -18,7 +19,9 @@ import java.util.Map;
 public class UniApiRestServer {
 
     private final IExecutor executor;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper jsonMapper = new ObjectMapper();
+    private final ObjectMapper yamlMapper = new ObjectMapper(new YAMLFactory());
+    private final OpenApiSpecGenerator specGenerator = new OpenApiSpecGenerator();
     private Javalin app;
 
     public UniApiRestServer(IExecutor executor) {
@@ -27,6 +30,20 @@ public class UniApiRestServer {
 
     public UniApiRestServer start(int port) {
         app = Javalin.create(config -> config.showJavalinBanner = false);
+
+        app.get("/openapi.json", ctx -> {
+            String serverUrl = ctx.scheme() + "://" + ctx.host();
+            var spec = specGenerator.generate(executor.definition(), serverUrl);
+            ctx.contentType("application/json");
+            ctx.result(jsonMapper.writerWithDefaultPrettyPrinter().writeValueAsString(spec));
+        });
+
+        app.get("/openapi.yaml", ctx -> {
+            String serverUrl = ctx.scheme() + "://" + ctx.host();
+            var spec = specGenerator.generate(executor.definition(), serverUrl);
+            ctx.contentType("text/yaml");
+            ctx.result(yamlMapper.writerWithDefaultPrettyPrinter().writeValueAsString(spec));
+        });
 
         app.get("/api/operations", ctx -> {
             UniApiDefinition def = executor.definition();
@@ -49,7 +66,7 @@ public class UniApiRestServer {
             if (body == null || body.isBlank()) {
                 args = new HashMap<>();
             } else {
-                args = mapper.readValue(body, new TypeReference<Map<String, Object>>() {});
+                args = jsonMapper.readValue(body, new TypeReference<Map<String, Object>>() {});
             }
             ExecutionOutcome outcome = executor.execute(operation, args);
             if (outcome instanceof ExecutionOutcome.Success success) {

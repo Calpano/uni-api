@@ -4,6 +4,7 @@ import com.calpano.uniapi.executor.KitchenSinkExecutor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 
@@ -40,6 +41,33 @@ class KitchenSinkCliTest {
         int exit = cli.run("echo", "hello CLI");
         assertThat(exit).isEqualTo(0);
         assertThat(out.toString()).contains("hello CLI");
+    }
+
+    // ── text wc (StreamIn via - sentinel) ────────────────────────────────────
+
+    @Test
+    void wc_fromStdin() {
+        byte[] data = "hello world foo bar baz".getBytes();
+        cli = new UniApiCliRunner(new KitchenSinkExecutor(),
+                new PrintWriter(out, true),
+                new PrintWriter(err, true),
+                new ByteArrayInputStream(data));
+        int exit = cli.run("text", "wc", "--input", "-");
+        assertThat(exit).isEqualTo(0);
+        assertThat(out.toString().trim()).isEqualTo("5");
+    }
+
+    @Test
+    void wc_fromFile() throws Exception {
+        java.nio.file.Path tmp = java.nio.file.Files.createTempFile("uni-api-test", ".txt");
+        java.nio.file.Files.writeString(tmp, "one two three");
+        try {
+            int exit = cli.run("text", "wc", "--input", tmp.toString());
+            assertThat(exit).isEqualTo(0);
+            assertThat(out.toString().trim()).isEqualTo("3");
+        } finally {
+            java.nio.file.Files.deleteIfExists(tmp);
+        }
     }
 
     // ── text format (flag, single, list, enum) ────────────────────────────────
@@ -146,10 +174,22 @@ class KitchenSinkCliTest {
     // ── secret validate (two Single params, one source=AUTH) ──────────────────
 
     @Test
-    void validate_success() {
+    void validate_inlineToken() {
         int exit = cli.run("secret", "validate", "--token", "read-token", "--scope", "read");
         assertThat(exit).isEqualTo(0);
         assertThat(out.toString()).contains("read");
+    }
+
+    @Test
+    void validate_tokenFromStdin() {
+        // Pass "-" as the token value; the runner reads the actual secret from the InputStream.
+        cli = new UniApiCliRunner(new KitchenSinkExecutor(),
+                new PrintWriter(out, true),
+                new PrintWriter(err, true),
+                new ByteArrayInputStream("write-secret\n".getBytes()));
+        int exit = cli.run("secret", "validate", "--token", "-", "--scope", "write");
+        assertThat(exit).isEqualTo(0);
+        assertThat(out.toString()).contains("write");
     }
 
     @Test

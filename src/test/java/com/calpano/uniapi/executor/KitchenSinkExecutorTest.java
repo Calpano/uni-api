@@ -5,6 +5,7 @@ import com.calpano.uniapi.model.core.UniApiDefinition;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -106,6 +107,36 @@ class KitchenSinkExecutorTest {
         var result = (ExecutionOutcome.Success) executor.execute(op,
                 Map.of("message", "hi", "style", "html"));
         assertThat(result.value().toString()).isEqualTo("<p>hi</p>");
+    }
+
+    // ── wc ────────────────────────────────────────────────────────────────────
+
+    @Test
+    void wc_countsWordsFromInputStream() {
+        Operation op = findOp(OP_WC);
+        var stream = new ByteArrayInputStream("hello world foo bar".getBytes());
+        var result = (ExecutionOutcome.Success) executor.execute(op, Map.of("input", stream));
+        assertThat((long) result.value()).isEqualTo(4L);
+    }
+
+    @Test
+    void wc_countsWordsFromString() {
+        Operation op = findOp(OP_WC);
+        var result = (ExecutionOutcome.Success) executor.execute(op, Map.of("input", "one two three"));
+        assertThat((long) result.value()).isEqualTo(3L);
+    }
+
+    @Test
+    void wc_emptyInput_returnsZero() {
+        Operation op = findOp(OP_WC);
+        var result = (ExecutionOutcome.Success) executor.execute(op, Map.of("input", "   "));
+        assertThat((long) result.value()).isEqualTo(0L);
+    }
+
+    @Test
+    void wc_missingInput_returnsFailure() {
+        Operation op = findOp(OP_WC);
+        assertThat(executor.execute(op, Map.of())).isInstanceOf(ExecutionOutcome.Failure.class);
     }
 
     // ── add ───────────────────────────────────────────────────────────────────

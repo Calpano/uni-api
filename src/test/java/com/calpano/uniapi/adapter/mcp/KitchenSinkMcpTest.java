@@ -138,6 +138,12 @@ class KitchenSinkMcpTest {
         }
 
         @Test
+        void wc_countWords() throws Exception {
+            String resp = send(toolsCall(1, "wc", "{\"input\":\"one two three four\"}"));
+            assertThat(resp).contains("4");
+        }
+
+        @Test
         void add_twoNumbers() throws Exception {
             String resp = send(toolsCall(1, "add", "{\"a\":4.0,\"b\":6.0}"));
             assertThat(resp).contains("10.0");
@@ -259,6 +265,13 @@ class KitchenSinkMcpTest {
             assertThat(resp.statusCode()).isEqualTo(200);
             assertThat(resp.body()).contains("<p>");
             assertThat(resp.body()).contains("world");
+        }
+
+        @Test
+        void wc_countWords() throws Exception {
+            var resp = post(toolsCall(1, "wc", "{\"input\":\"hello world\"}"));
+            assertThat(resp.statusCode()).isEqualTo(200);
+            assertThat(resp.body()).contains("2");
         }
 
         @Test
