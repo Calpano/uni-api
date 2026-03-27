@@ -1,7 +1,9 @@
 package com.calpano.uniapi.executor;
 
+import com.calpano.uniapi.model.ModelBuilder2;
+import com.calpano.uniapi.model.ParamBuilder;
+import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
-import com.calpano.uniapi.model.core.UniApiDefinition;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -21,18 +23,18 @@ class HelloWorldExecutorTest {
     // ── definition ────────────────────────────────────────────────────────────
 
     @Test void definition_hasExpectedApiName() {
-        UniApiDefinition def = executor.definition();
+        ApiDefinition def = executor.definition();
         assertThat(def.name()).isEqualTo("hello-world");
         assertThat(def.version()).isEqualTo("1.0");
     }
 
     @Test void definition_exposesGreetOperation() {
-        UniApiDefinition def = executor.definition();
+        ApiDefinition def = executor.definition();
         assertThat(def.operations()).hasSize(1);
         Operation op = def.operations().get(0);
         assertThat(op.name()).isEqualTo(HelloWorldExecutor.OP_GREET);
-        assertThat(op.parameters()).hasSize(1);
-        assertThat(op.parameters().get(0).name()).isEqualTo(HelloWorldExecutor.PARAM_NAME);
+        assertThat(op.params()).hasSize(1);
+        assertThat(op.params().get(0).name()).isEqualTo(HelloWorldExecutor.PARAM_NAME);
     }
 
     // ── greet ─────────────────────────────────────────────────────────────────
@@ -62,9 +64,9 @@ class HelloWorldExecutorTest {
 
     @Test void unknownOperation_returnsFailure() {
         // Build a fake operation not declared in the definition
-        Operation unknown = com.calpano.uniapi.model.ModelBuilder.operation("nonexistent").result(
-                com.calpano.uniapi.model.ModelBuilder.result(
-                        com.calpano.uniapi.model.ModelBuilder.stringType().build()).build()).build();
+        Operation unknown = ModelBuilder2.operation("nonexistent").result(
+                ModelBuilder2.result(
+                        ParamBuilder.stringType().build()).build()).build();
 
         ExecutionOutcome result = executor.execute(unknown, Map.of());
 
@@ -72,8 +74,7 @@ class HelloWorldExecutorTest {
         ExecutionOutcome.Failure failure = (ExecutionOutcome.Failure) result;
         assertThat(failure.error().code()).isEqualTo(HelloWorldExecutor.ERR_UNKNOWN_OP);
         assertThat(failure.error().message()).contains("nonexistent");
-        assertThat(failure.error().mcpIsError()).isTrue();
-        assertThat(failure.error().exitCode()).hasValue(1);
+        assertThat(failure.error().exitCode()).isEqualTo(1);
     }
 
     // ── pattern matching convenience ──────────────────────────────────────────

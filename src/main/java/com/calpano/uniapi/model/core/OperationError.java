@@ -1,11 +1,24 @@
 package com.calpano.uniapi.model.core;
+import org.jspecify.annotations.Nullable;
 
-import java.util.Optional;
-
+/**
+ * A possible failure outcome for an {@link Operation}, with transport-native codes resolved by
+ * {@link #resolvedHttpStatus()} and {@link #resolvedExitCode()}: explicit field → {@link ErrorCategory}
+ * default → hard fallback (500 / 1).
+ */
 public interface OperationError {
     String code();
     String message();
-    Optional<Integer> httpStatus();
-    Optional<Integer> exitCode();
-    boolean mcpIsError();
+    @Nullable Integer httpStatus();
+    @Nullable Integer exitCode();
+    @Nullable ErrorCategory category();
+
+    default int resolvedHttpStatus() {
+        if (httpStatus() != null) return httpStatus();
+        return category() != null ? category().defaultHttpStatus() : 500;
+    }
+    default int resolvedExitCode() {
+        if (exitCode() != null) return exitCode();
+        return category() != null ? category().defaultExitCode() : 1;
+    }
 }

@@ -1,10 +1,9 @@
 package com.calpano.uniapi.executor;
 
-import com.calpano.uniapi.model.ModelBuilder;
+import com.calpano.uniapi.io.OpenApiImporter;
+import com.calpano.uniapi.model.ModelBuilder2;
+import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
-import com.calpano.uniapi.model.core.UniApiDefinition;
-import com.calpano.uniapi.model.param.ArgumentType;
-import com.calpano.uniapi.model.param.ParameterSource;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
@@ -20,9 +19,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
-
-import static com.calpano.uniapi.model.ModelBuilder.*;
 
 /**
  * An {@link IExecutor} whose operations are defined by an OpenAPI 3.x spec and whose
@@ -31,11 +27,10 @@ import static com.calpano.uniapi.model.ModelBuilder.*;
  * <h3>Mapping rules</h3>
  * <ul>
  *   <li>{@code operationId} → {@link Operation#name()}</li>
- *   <li>Parameter {@code in: path}   → {@code Single} (COMMAND source), substituted into URL</li>
- *   <li>Parameter {@code in: query}  → {@code Single} (COMMAND source), appended as query string</li>
- *   <li>Parameter {@code in: header} → {@code Single} (AUTH source), set as HTTP header</li>
- *   <li>{@code requestBody} schema properties → individual {@code Single} body params,
- *       serialised together as a JSON object body</li>
+ *   <li>Parameter {@code in: path}   → substituted into URL</li>
+ *   <li>Parameter {@code in: query}  → appended as query string</li>
+ *   <li>Parameter {@code in: header} → set as HTTP header</li>
+ *   <li>{@code requestBody} schema properties → body params serialised as JSON object</li>
  *   <li>HTTP 2xx → {@link ExecutionOutcome.Success} with the raw response body string</li>
  *   <li>HTTP 4xx/5xx → {@link ExecutionOutcome.Failure} with code {@code HTTP_nnn}</li>
  * </ul>
@@ -44,7 +39,7 @@ import static com.calpano.uniapi.model.ModelBuilder.*;
  */
 public class RemoteRestExecutor implements IExecutor {
 
-    // ── internal model ────────────────────────────────────────────────────────
+    // ── internal routing model ────────────────────────────────────────────────
 
     private record ResolvedParam(String name, String location /* path|query|header|body */) {}
 
@@ -56,7 +51,7 @@ public class RemoteRestExecutor implements IExecutor {
 
     // ── fields ────────────────────────────────────────────────────────────────
 
-    private final UniApiDefinition definition;
+    private final ApiDefinition definition;
     private final Map<String, ResolvedOp> resolvedOps;
     private final String baseUrl;
     private final HttpClient httpClient;
@@ -87,17 +82,12 @@ public class RemoteRestExecutor implements IExecutor {
             this.baseUrl = (baseUrlOverride != null && !baseUrlOverride.isBlank())
                     ? baseUrlOverride : specUrl;
 
-            String title   = root.path("info").path("title").asText("remote-api");
-            String version = root.path("info").path("version").asText("0.0");
-
-            List<Operation>          ops      = new ArrayList<>();
-            Map<String, ResolvedOp>  resolved = new LinkedHashMap<>();
-
+            // Build routing table directly from raw JSON — independent of the model
+            Map<String, ResolvedOp> resolved = new LinkedHashMap<>();
             root.path("paths").fields().forEachRemaining(pathEntry -> {
                 String pathTemplate = pathEntry.getKey();
                 pathEntry.getValue().fields().forEachRemaining(methodEntry -> {
                     String key = methodEntry.getKey();
-                    // Skip OpenAPI path-level fields that aren't HTTP methods.
                     if (Set.of("summary", "description", "parameters", "servers").contains(key)
                             || key.startsWith("x-")) return;
 
@@ -105,56 +95,27 @@ public class RemoteRestExecutor implements IExecutor {
                     String opId = opNode.path("operationId").asText("").trim();
                     if (opId.isEmpty()) return;
 
-                    var opBuilder        = operation(opId);
                     List<ResolvedParam> rParams = new ArrayList<>();
+                    opNode.path("parameters").forEach(pNode ->
+                            rParams.add(new ResolvedParam(
+                                    pNode.path("name").asText(),
+                                    pNode.path("in").asText())));
 
-                    String summary = opNode.path("summary").asText("").trim();
-                    if (!summary.isEmpty()) opBuilder.description(summary);
-
-                    // ── parameters (path, query, header, cookie) ──────────────
-                    opNode.path("parameters").forEach(pNode -> {
-                        String pName = pNode.path("name").asText();
-                        String pIn   = pNode.path("in").asText();   // path/query/header/cookie
-                        String pType = pNode.path("schema").path("type").asText("string");
-                        boolean required = pNode.path("required").asBoolean(false);
-
-                        rParams.add(new ResolvedParam(pName, pIn));
-                        ParameterSource source = ("header".equals(pIn) || "cookie".equals(pIn))
-                                ? ParameterSource.AUTH : ParameterSource.COMMAND;
-                        opBuilder.param(single(pName, toArgumentType(pType))
-                                .source(source)
-                                .build());
-                    });
-
-                    // ── requestBody → expand schema properties as body params ──
                     JsonNode bodyProps = opNode.path("requestBody")
                             .path("content").path("application/json")
                             .path("schema").path("properties");
                     if (!bodyProps.isMissingNode()) {
-                        bodyProps.fields().forEachRemaining(prop -> {
-                            String pName = prop.getKey();
-                            String pType = prop.getValue().path("type").asText("string");
-                            rParams.add(new ResolvedParam(pName, "body"));
-                            opBuilder.param(single(pName, toArgumentType(pType)).build());
-                        });
+                        bodyProps.fields().forEachRemaining(prop ->
+                                rParams.add(new ResolvedParam(prop.getKey(), "body")));
                     }
 
-                    opBuilder.result(result(stringType().build())
-                            .contentType("application/json").build());
-                    opBuilder.error(error("HTTP_ERROR", "Remote HTTP call failed")
-                            .exitCode(1).mcpIsError(true).build());
-
-                    ops.add(opBuilder.build());
                     resolved.put(opId, new ResolvedOp(
                             opId, key.toUpperCase(), pathTemplate, List.copyOf(rParams)));
                 });
             });
 
             this.resolvedOps = Map.copyOf(resolved);
-
-            var apiBuilder = api(title, version);
-            ops.forEach(apiBuilder::operation);
-            this.definition = apiBuilder.build();
+            this.definition = OpenApiImporter.fromString(openApiSpec);
 
         } catch (Exception e) {
             throw new RuntimeException("Failed to parse OpenAPI spec: " + e.getMessage(), e);
@@ -164,14 +125,13 @@ public class RemoteRestExecutor implements IExecutor {
     // ── IExecutor ─────────────────────────────────────────────────────────────
 
     @Override
-    public UniApiDefinition definition() { return definition; }
+    public ApiDefinition definition() { return definition; }
 
     @Override
     public ExecutionOutcome execute(Operation op, Map<String, Object> args) {
         ResolvedOp r = resolvedOps.get(op.name());
         if (r == null) {
-            return fail("UNKNOWN_OPERATION",
-                    "No HTTP mapping for operation: " + op.name(), null);
+            return fail("UNKNOWN_OPERATION", "No HTTP mapping for operation: " + op.name(), null);
         }
         try {
             String url = baseUrl + r.pathTemplate();
@@ -199,14 +159,12 @@ public class RemoteRestExecutor implements IExecutor {
                     .uri(URI.create(url))
                     .header("Accept", "application/json");
 
-            // header params
             for (ResolvedParam rp : r.params()) {
                 if ("header".equals(rp.location()) && args.containsKey(rp.name())) {
                     req.header(rp.name(), args.get(rp.name()).toString());
                 }
             }
 
-            // body
             String method = r.method();
             if (List.of("POST", "PUT", "PATCH").contains(method)) {
                 Map<String, Object> bodyMap = new LinkedHashMap<>();
@@ -223,8 +181,8 @@ public class RemoteRestExecutor implements IExecutor {
             }
 
             // ── execute & map response ────────────────────────────────────────
-            HttpResponse<String> resp = httpClient.send(req.build(),
-                    HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp = httpClient.send(
+                    req.build(), HttpResponse.BodyHandlers.ofString());
 
             if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
                 return new ExecutionOutcome.Success(resp.body());
@@ -238,22 +196,12 @@ public class RemoteRestExecutor implements IExecutor {
 
     // ── helpers ───────────────────────────────────────────────────────────────
 
-    private static ArgumentType toArgumentType(String type) {
-        return switch (type) {
-            case "integer" -> ModelBuilder.integerType();
-            case "number"  -> ModelBuilder.numberType().build();
-            case "boolean" -> ModelBuilder.booleanType();
-            default        -> ModelBuilder.stringType().build();
-        };
-    }
-
     private static String encode(String s) {
         return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private static ExecutionOutcome fail(String code, String message, Integer httpStatus) {
-        var b = ModelBuilder.error(code, message != null ? message : "")
-                .exitCode(1).mcpIsError(true);
+        var b = ModelBuilder2.error(code, message != null ? message : "").exitCode(1);
         if (httpStatus != null) b.httpStatus(httpStatus);
         return new ExecutionOutcome.Failure(b.build());
     }

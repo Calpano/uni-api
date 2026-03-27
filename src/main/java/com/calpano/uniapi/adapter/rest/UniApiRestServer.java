@@ -2,10 +2,10 @@ package com.calpano.uniapi.adapter.rest;
 
 import com.calpano.uniapi.executor.ExecutionOutcome;
 import com.calpano.uniapi.executor.IExecutor;
+import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
 import com.calpano.uniapi.model.core.OperationError;
 import com.calpano.uniapi.model.core.OperationGroup;
-import com.calpano.uniapi.model.core.UniApiDefinition;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
@@ -46,7 +46,7 @@ public class UniApiRestServer {
         });
 
         app.get("/api/operations", ctx -> {
-            UniApiDefinition def = executor.definition();
+            ApiDefinition def = executor.definition();
             List<String> names = new ArrayList<>();
             collectOperationNames(def.operations(), def.groups(), names);
             ctx.json(names);
@@ -54,7 +54,7 @@ public class UniApiRestServer {
 
         app.post("/api/operations/{name}", ctx -> {
             String opName = ctx.pathParam("name");
-            UniApiDefinition def = executor.definition();
+            ApiDefinition def = executor.definition();
             Operation operation = findOperation(opName, def.operations(), def.groups());
             if (operation == null) {
                 ctx.status(404);
@@ -74,7 +74,7 @@ public class UniApiRestServer {
                 ctx.json(Map.of("value", success.value()));
             } else if (outcome instanceof ExecutionOutcome.Failure failure) {
                 OperationError error = failure.error();
-                int status = error.httpStatus().orElse(500);
+                int status = error.resolvedHttpStatus();
                 ctx.status(status);
                 ctx.json(Map.of(
                     "code", error.code(),
@@ -96,9 +96,7 @@ public class UniApiRestServer {
     }
 
     private void collectOperationNames(List<Operation> ops, List<OperationGroup> groups, List<String> names) {
-        for (Operation op : ops) {
-            names.add(op.name());
-        }
+        for (Operation op : ops) names.add(op.name());
         for (OperationGroup group : groups) {
             collectOperationNames(group.operations(), group.nested(), names);
         }

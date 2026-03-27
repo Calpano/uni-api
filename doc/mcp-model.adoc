@@ -1,0 +1,814 @@
+= MCP API Model: Complete Reference
+:toc: left
+:toc-title: Contents
+:toclevels: 3
+:sectnums:
+:icons: font
+:source-highlighter: highlight.js
+
+This document is an exhaustive reference for every expressible concept in the
+link:https://modelcontextprotocol.io/[Model Context Protocol (MCP)].
+It covers the 2025-03-26 spec revision (Streamable HTTP transport).
+Its purpose is to provide a complete vocabulary for fine-grained mapping to other API models
+(REST, CLI, uni-api).
+
+== Protocol Overview
+
+MCP is a JSON-RPC 2.0–based protocol that allows LLM host applications (clients) to
+discover and invoke capabilities exposed by external servers.
+Three primitive capability types exist:
+
+Tools:: Callable functions — the LLM decides when to call them. Analogous to REST operations.
+Resources:: Read-only addressable data sources — the LLM reads them for context. Analogous to REST GET endpoints.
+Prompts:: Named, parameterized prompt templates — the LLM uses them to construct messages.
+
+== JSON-RPC 2.0 Envelope
+
+All MCP messages are JSON-RPC 2.0 objects.
+
+=== Request
+
+[source,json]
+----
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": { ... }
+}
+----
+
+[horizontal]
+`jsonrpc`::: Always `"2.0"`.
+`id`::: Integer or string. Must be unique per in-flight request. Absent for notifications.
+`method`::: The MCP method name (see <<protocol-methods>>).
+`params`::: Method-specific parameters object.
+
+=== Response (Success)
+
+[source,json]
+----
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": { ... }
+}
+----
+
+=== Response (Error)
+
+[source,json]
+----
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "error": {
+    "code": -32602,
+    "message": "Invalid params",
+    "data": { "detail": "missing required field 'name'" }
+  }
+}
+----
+
+=== Notification (No Response Expected)
+
+[source,json]
+----
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/tools/list_changed",
+  "params": { ... }
+}
+----
+
+NOTE: Notifications have no `id` and require no response.
+
+[[protocol-methods]]
+== Protocol Methods
+
+=== Lifecycle
+
+[cols="1,2,3", options="header"]
+|===
+| Method | Direction | Description
+
+| `initialize` | client → server | Negotiate protocol version and exchange capabilities. Must be the first request.
+| `initialized` | client → server (notification) | Client confirms initialization is complete.
+| `ping` | either | Keep-alive / liveness check.
+|===
+
+=== Tools
+
+[cols="1,2,3", options="header"]
+|===
+| Method | Direction | Description
+
+| `tools/list` | client → server | Enumerate all available tools.
+| `tools/call` | client → server | Invoke a named tool with arguments.
+| `notifications/tools/list_changed` | server → client (notification) | Server's tool list has changed; client should re-list.
+|===
+
+=== Resources
+
+[cols="1,2,3", options="header"]
+|===
+| Method | Direction | Description
+
+| `resources/list` | client → server | Enumerate all available resources.
+| `resources/read` | client → server | Read the content of a resource by URI.
+| `resources/subscribe` | client → server | Subscribe to change notifications for a resource.
+| `resources/unsubscribe` | client → server | Unsubscribe from a resource.
+| `notifications/resources/list_changed` | server → client (notification) | Resource list has changed.
+| `notifications/resources/updated` | server → client (notification) | A subscribed resource's content has changed.
+|===
+
+=== Prompts
+
+[cols="1,2,3", options="header"]
+|===
+| Method | Direction | Description
+
+| `prompts/list` | client → server | Enumerate all available prompt templates.
+| `prompts/get` | client → server | Retrieve a prompt template and fill its arguments.
+| `notifications/prompts/list_changed` | server → client (notification) | Prompt list has changed.
+|===
+
+=== Sampling
+
+[cols="1,2,3", options="header"]
+|===
+| Method | Direction | Description
+
+| `sampling/createMessage` | server → client | Server requests the client's LLM to generate a completion. Enables "agentic" server behavior.
+|===
+
+=== Roots
+
+[cols="1,2,3", options="header"]
+|===
+| Method | Direction | Description
+
+| `roots/list` | server → client | Server requests the list of filesystem roots the client exposes.
+| `notifications/roots/list_changed` | client → server (notification) | Client's root list has changed.
+|===
+
+=== Logging
+
+[cols="1,2,3", options="header"]
+|===
+| Method | Direction | Description
+
+| `logging/setLevel` | client → server | Set the minimum log level the server should emit.
+| `notifications/message` | server → client (notification) | Server sends a log message.
+|===
+
+== Protocol Errors (JSON-RPC Level)
+
+These are transport/framing errors returned in the `error` field of a JSON-RPC response.
+They indicate that the *protocol* failed, not the tool logic.
+
+[cols="1,2,3", options="header"]
+|===
+| Code | Name | When
+
+| -32700 | Parse error | Request JSON is malformed.
+| -32600 | Invalid request | `jsonrpc`, `id`, or `method` is missing or wrong.
+| -32601 | Method not found | The requested method is not implemented by this server.
+| -32602 | Invalid params | `params` is present but has wrong type or missing required fields.
+| -32603 | Internal error | Server crashed processing the request.
+| -32000 to -32099 | Server-defined | Application-specific protocol errors. Document their meaning.
+|===
+
+== Tool Definition
+
+A Tool is the primary callable unit in MCP.
+
+=== Tool Object
+
+[source,json]
+----
+{
+  "name": "get_report",
+  "description": "Generates a PDF report for the specified year and user.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "year": {
+        "type": "integer",
+        "description": "The report year (2000–2100).",
+        "minimum": 2000,
+        "maximum": 2100
+      },
+      "format": {
+        "type": "string",
+        "enum": ["pdf", "csv"],
+        "description": "Output format."
+      }
+    },
+    "required": ["year"]
+  }
+}
+----
+
+=== Tool Fields
+
+[cols="1,1,3", options="header"]
+|===
+| Field | Required | Description
+
+| `name` | Yes | Unique identifier for the tool within this server. Snake_case convention. Used in `tools/call`.
+| `description` | Strongly recommended | Natural-language explanation of what the tool does and *when to use it*. The LLM reads this to decide whether to call the tool. Quality directly affects LLM tool selection accuracy.
+| `inputSchema` | Yes (may be empty `{}`) | JSON Schema object describing the `arguments` object the tool accepts.
+|===
+
+=== Tool Naming Conventions
+
+[cols="1,2", options="header"]
+|===
+| Convention | Example
+
+| Snake_case | `get_user`, `list_reports`
+| Verb_noun | `create_issue`, `delete_file`
+| Namespace prefix | `github_create_issue`, `filesystem_read_file`
+| Group prefix (hierarchical) | `admin_user_list` (group `admin` > subgroup `user` > operation `list`)
+|===
+
+NOTE: Tool names are the primary discovery mechanism for the LLM.
+A well-named tool with a clear description will be selected correctly without additional prompting.
+A poorly named tool (`do_thing`) will be ignored or misused.
+
+== Input: Tool Arguments
+
+=== `tools/call` Request
+
+[source,json]
+----
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "method": "tools/call",
+  "params": {
+    "name": "get_report",
+    "arguments": {
+      "year": 2024,
+      "format": "pdf"
+    },
+    "_meta": {
+      "progressToken": "token-abc123"
+    }
+  }
+}
+----
+
+=== `arguments` Object
+
+All tool input is passed as a flat or nested JSON object in `params.arguments`.
+
+[cols="1,2,3", options="header"]
+|===
+| JSON Schema type | Example | MCP notes
+
+| `string` | `"year": "2024"` | With `format`, `minLength`, `maxLength`, `pattern`, `enum`.
+| `integer` | `"year": 2024` | With `minimum`, `maximum`, `enum`.
+| `number` | `"rate": 0.5` | Float. With `minimum`, `maximum`.
+| `boolean` | `"verbose": true` | Flags.
+| `array` | `"tags": ["a", "b"]` | With `minItems`, `maxItems`, `items` schema.
+| `object` | `"meta": {"k": "v"}` | Nested; with `properties`, `required`, `additionalProperties`.
+| `null` | `"filter": null` | Explicit null; only when `nullable: true` in schema.
+|===
+
+=== `_meta` Object
+
+Client-supplied metadata attached to a tool call.
+Not part of the tool's business logic — operational metadata only.
+
+[cols="1,2,3", options="header"]
+|===
+| Field | Type | Description
+
+| `progressToken` | string or integer | Opaque token the server uses to send `notifications/progress` events back to this client for this specific call.
+|===
+
+IMPORTANT: `_meta` is **not** an auth mechanism and must never contain credentials.
+Credentials for downstream services are passed to the MCP server via environment variables,
+never via `_meta` or `arguments`.
+
+=== What Cannot Be Expressed in `arguments`
+
+[cols="1,2", options="header"]
+|===
+| Concept | Why it cannot be in `arguments`
+
+| Authentication tokens | Security: LLMs must not see or handle credentials.
+| Session/cookie values | No session concept in MCP; use server-side env vars.
+| Request headers | No HTTP layer in the MCP tool call model.
+| Binary blobs (native) | Must be base64-encoded as a string, or passed as a resource URI.
+| stdin stream | Not a native MCP concept; pass as a string argument or resource URI.
+| Environment variables | Server-side only; configured in the client's MCP server definition.
+|===
+
+== Input: Resources
+
+Resources are read-only data sources with a URI.
+The server exposes them; the client (and optionally the LLM) reads them.
+
+=== Resource Object
+
+[source,json]
+----
+{
+  "uri": "file:///home/alice/project/README.md",
+  "name": "README",
+  "description": "Project readme",
+  "mimeType": "text/markdown"
+}
+----
+
+=== Resource URI Schemes
+
+[cols="1,2,3", options="header"]
+|===
+| Scheme | Example | Notes
+
+| `file://` | `file:///home/alice/notes.txt` | Local filesystem access.
+| `https://` | `https://api.example.com/data.json` | Remote HTTP resource.
+| Custom | `db://customers/42` | Application-defined scheme for databases, APIs, etc.
+| `git://` | `git://repo/main/src/App.java` | Version-controlled source.
+|===
+
+=== Resource Content Types
+
+[cols="1,2", options="header"]
+|===
+| Content type | Encoding in response
+
+| `text/*` | String in `text` field of content item.
+| `application/json` | String (JSON text) in `text` field, or parsed object.
+| Binary (`image/*`, `application/pdf`, etc.) | Base64-encoded string in `blob` field.
+|===
+
+=== Resource Templates
+
+`resources/list` can return `resourceTemplates` — URI patterns with `{variable}` placeholders:
+
+[source,json]
+----
+{
+  "uriTemplate": "file:///{path}",
+  "name": "Local file",
+  "description": "Read any local file by path",
+  "mimeType": "text/plain"
+}
+----
+
+The client resolves the template with concrete values before calling `resources/read`.
+
+== Input: Prompts
+
+Named, parameterized prompt templates the server exposes.
+
+=== Prompt Object
+
+[source,json]
+----
+{
+  "name": "summarize_document",
+  "description": "Summarize a document in a specified style.",
+  "arguments": [
+    { "name": "style",    "description": "Summarization style: bullet | narrative", "required": true },
+    { "name": "language", "description": "Target language for the summary",          "required": false }
+  ]
+}
+----
+
+=== `prompts/get` Response
+
+Returns an array of messages the client can use to prime the LLM:
+
+[source,json]
+----
+{
+  "description": "Summarize the document in bullet points.",
+  "messages": [
+    { "role": "user", "content": { "type": "text", "text": "Summarize the following in bullet points:\n\n{document}" } }
+  ]
+}
+----
+
+== Output: Tool Results
+
+=== Tool Result Object
+
+[source,json]
+----
+{
+  "content": [
+    { "type": "text",  "text": "Report generated for 2024." },
+    { "type": "image", "data": "base64data...", "mimeType": "image/png" }
+  ],
+  "isError": false
+}
+----
+
+=== Content Item Types
+
+[cols="1,2,3", options="header"]
+|===
+| Type | Fields | Description
+
+| `text` | `text: string` | Plain or formatted text. The LLM reads and reasons about it.
+| `image` | `data: base64 string`, `mimeType: string` | Binary image encoded as base64. Shown to the LLM as an image if the model is multimodal.
+| `resource` | `resource: {uri, text?, blob?, mimeType}` | An embedded resource. Can contain text or binary data.
+|===
+
+=== Multiple Content Items
+
+A single tool result can contain multiple content items of different types.
+This is the mechanism for returning both data and diagnostic messages:
+
+[source,json]
+----
+{
+  "content": [
+    { "type": "text", "text": "Report data: {\"total\": 1234}" },
+    { "type": "text", "text": "Warning: 3 records skipped due to missing fields." }
+  ],
+  "isError": false
+}
+----
+
+== Output: Tool Errors
+
+=== Two Error Layers
+
+Protocol-level error::
+The JSON-RPC `error` field. Indicates the *MCP framing* failed (bad method name, malformed
+request). The LLM cannot read or reason about these — they are infrastructure failures.
+
+Tool-level error::
+A normal tool result with `"isError": true`. The `content[]` array contains the error
+description as text. *The LLM can read and reason about tool-level errors.* This is the
+correct way to signal all domain errors.
+
+[source,json]
+----
+{
+  "content": [
+    { "type": "text", "text": "Error [NOT_FOUND]: Report for year 2099 does not exist. Available years: 2020–2024." }
+  ],
+  "isError": true
+}
+----
+
+=== Why Tool-Level Errors Are Preferred
+
+When a tool returns `isError: true` with a descriptive message, the LLM can:
+* Explain the failure to the user in natural language.
+* Try an alternative approach (different year, different format).
+* Ask the user for clarification.
+
+A JSON-RPC protocol error (`-32xxx`) is opaque to the LLM — it cannot be reasoned about.
+
+== Output: Progress Notifications
+
+When a tool call includes `_meta.progressToken`, the server may emit progress notifications
+*before* the final result.
+
+=== Notification Format
+
+[source,json]
+----
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/progress",
+  "params": {
+    "progressToken": "token-abc123",
+    "progress": 45,
+    "total": 100,
+    "message": "Processing records..."
+  }
+}
+----
+
+[horizontal]
+`progressToken`::: Echoed from `_meta.progressToken`. Ties the notification to the call.
+`progress`::: Current progress value.
+`total`::: Optional total; if present, client can compute percentage.
+`message`::: Optional human-readable description.
+
+== Capabilities
+
+=== `initialize` Handshake
+
+Capabilities are negotiated at connect time.
+
+[source,json]
+----
+{
+  "jsonrpc": "2.0",
+  "id": 0,
+  "method": "initialize",
+  "params": {
+    "protocolVersion": "2025-03-26",
+    "clientInfo": { "name": "Claude Desktop", "version": "1.0.0" },
+    "capabilities": {
+      "sampling": {},
+      "roots": { "listChanged": true }
+    }
+  }
+}
+----
+
+=== Server Capabilities
+
+[source,json]
+----
+{
+  "protocolVersion": "2025-03-26",
+  "serverInfo": { "name": "my-server", "version": "2.0.0" },
+  "capabilities": {
+    "tools":     { "listChanged": true },
+    "resources": { "subscribe": true, "listChanged": true },
+    "prompts":   { "listChanged": true },
+    "logging":   {}
+  }
+}
+----
+
+=== Capability Fields
+
+[cols="1,2", options="header"]
+|===
+| Capability | Meaning
+
+| `tools.listChanged` | Server will send `notifications/tools/list_changed` when tools change.
+| `resources.subscribe` | Server supports `resources/subscribe` for change notifications.
+| `resources.listChanged` | Server will send `notifications/resources/list_changed`.
+| `prompts.listChanged` | Server will send `notifications/prompts/list_changed`.
+| `logging` | Server accepts `logging/setLevel` and may emit `notifications/message`.
+| `sampling` (client) | Client supports `sampling/createMessage` (server can request LLM completions).
+| `roots.listChanged` (client) | Client will notify when its root list changes.
+|===
+
+== Transports
+
+=== stdio (Local Process)
+
+The server runs as a child process of the client.
+Communication via newline-delimited JSON over stdin/stdout of the server process.
+
+[horizontal]
+Direction::: Client writes to server's stdin; reads from server's stdout.
+Framing::: Each JSON-RPC message on a single line (no pretty-printing).
+Auth::: Process isolation is the security boundary. No application-level auth needed.
+Server stdout::: Used exclusively for MCP protocol messages — never for application logging.
+Server stderr::: Available for application debug logs; typically displayed in the client UI.
+Secrets::: Passed as environment variables in the client's MCP server configuration. The LLM never sees them.
+
+==== stdio Environment Variables
+
+[source,json]
+----
+{
+  "mcpServers": {
+    "my-server": {
+      "command": "java",
+      "args": ["-jar", "my-server.jar"],
+      "env": {
+        "DOWNSTREAM_API_KEY": "secret-value",
+        "LOG_LEVEL": "info"
+      }
+    }
+  }
+}
+----
+
+=== HTTP: Legacy SSE Transport
+
+Two endpoints:
+
+[horizontal]
+`GET /sse`::: Opens a persistent SSE stream. Server sends JSON-RPC messages as SSE events. Client reads events.
+`POST /messages?sessionId=<id>`::: Client sends JSON-RPC requests. Server responds via the SSE stream.
+
+Status: Deprecated. Use Streamable HTTP instead.
+
+=== HTTP: Streamable MCP (2025-03-26)
+
+A single HTTP endpoint replaces the two-endpoint SSE model.
+
+[horizontal]
+Endpoint::: `POST /mcp` — all client requests and server responses
+GET endpoint::: `GET /mcp` — optional SSE stream for server-initiated messages
+Content-Type::: `application/json` for single responses, `text/event-stream` for SSE
+Accept header::: Client sends `Accept: application/json, text/event-stream`
+
+==== Stateless Mode
+
+Server returns `application/json` response immediately.
+No session is created.
+Simple; works with HTTP caches and proxies.
+
+==== Stateful Session Mode
+
+Server responds with `Mcp-Session-Id: <id>` header on first response.
+Subsequent requests include `Mcp-Session-Id: <id>`.
+Server can push notifications to the client via the GET SSE stream.
+Sessions can be terminated by the client sending `DELETE /mcp` with the session ID.
+
+==== Resumable Streams
+
+SSE events include `id:` field.
+If the connection drops, client reconnects with `Last-Event-ID: <last-id>` header.
+Server resumes stream from that event.
+
+== Authentication
+
+=== stdio
+
+No application-level auth. The OS user running the client process owns the server.
+Downstream credentials are env vars in the server process — never in tool arguments.
+
+=== HTTP / Streamable MCP
+
+The 2025-03-26 spec mandates **OAuth 2.1** for remote HTTP MCP servers.
+
+Bearer token::
+Every request: `Authorization: Bearer <access_token>`.
+The server is an OAuth 2.1 resource server.
+
+Server discovery::
+`GET /.well-known/oauth-authorization-server` — OAuth Authorization Server Metadata (RFC 8414).
+`GET /.well-known/mcp-server` — MCP-specific resource server metadata (per RFC 9728).
+Clients use these to auto-discover the authorization flow and token endpoint.
+
+Client flows::
++
+[cols="1,2", options="header"]
+|===
+| Flow | Use case
+
+| Authorization Code + PKCE | User-delegated access. LLM host opens browser for user consent.
+| Client Credentials | Service-to-service; no user involved.
+|===
+
+PKCE::
+Required for public clients (desktop apps, extensions).
+Prevents authorization code interception.
+
+Scopes::
+OAuth scopes can gate individual tools (e.g. `tools:read`, `reports:write`).
+Server validates token scopes before executing a tool call.
+
+Session and auth::
+In stateful sessions, the `Mcp-Session-Id` header identifies the session *after* auth is established.
+It does not replace the Bearer token — each request still carries both.
+
+== Sampling: Server-Initiated LLM Calls
+
+The server can request the client to generate an LLM completion via `sampling/createMessage`.
+This enables servers to implement *agentic* behavior — iterating with the LLM to complete
+complex tasks.
+
+=== Request (server → client)
+
+[source,json]
+----
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "method": "sampling/createMessage",
+  "params": {
+    "messages": [
+      { "role": "user", "content": { "type": "text", "text": "Summarize the attached document." } }
+    ],
+    "modelPreferences": {
+      "hints": [{ "name": "claude-sonnet-4-6" }],
+      "costPriority": 0.3,
+      "speedPriority": 0.7,
+      "intelligencePriority": 0.8
+    },
+    "systemPrompt": "You are a helpful assistant.",
+    "includeContext": "thisServer",
+    "maxTokens": 1024
+  }
+}
+----
+
+=== Key Fields
+
+[cols="1,2,3", options="header"]
+|===
+| Field | Type | Description
+
+| `messages` | array | The conversation history to send to the LLM.
+| `modelPreferences.hints` | array | Preferred model names (client may ignore).
+| `modelPreferences.costPriority` | 0–1 | How much the server cares about low cost.
+| `modelPreferences.speedPriority` | 0–1 | How much the server cares about low latency.
+| `modelPreferences.intelligencePriority` | 0–1 | How much the server cares about response quality.
+| `includeContext` | `none`, `thisServer`, `allServers` | Whether to inject current MCP context into the LLM call.
+| `maxTokens` | integer | Maximum tokens for the generated response.
+| `stopSequences` | array | Strings that stop generation.
+| `temperature` | 0–1 | Sampling temperature (may be overridden by client).
+| `systemPrompt` | string | Override or supplement the system prompt.
+|===
+
+NOTE: The client (LLM host) has final say on which model is used and may ignore
+`modelPreferences`. Human-in-the-loop: the client may show the sampling request to the
+user before sending it to the LLM.
+
+== Roots
+
+The client exposes a list of filesystem "roots" — top-level directories the server is
+allowed to access.
+
+[source,json]
+----
+{
+  "roots": [
+    { "uri": "file:///home/alice/project", "name": "Project" },
+    { "uri": "file:///home/alice/notes",   "name": "Notes" }
+  ]
+}
+----
+
+Roots constrain the server's filesystem access to known safe locations.
+The server should not access paths outside the declared roots.
+
+== Logging
+
+The server can emit log messages to the client via `notifications/message`.
+
+[source,json]
+----
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/message",
+  "params": {
+    "level": "warning",
+    "logger": "com.example.MyServer",
+    "data": "Cache miss for key: user-42"
+  }
+}
+----
+
+=== Log Levels
+
+`debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency`
+(syslog severity levels).
+
+The client can set the minimum level via `logging/setLevel`.
+
+== inputSchema: JSON Schema Reference
+
+The `inputSchema` on a tool definition is a JSON Schema object describing the `arguments`.
+
+[cols="1,2,3", options="header"]
+|===
+| Keyword | Example | Notes
+
+| `type` | `"integer"` | Primitive types: `string`, `integer`, `number`, `boolean`, `array`, `object`, `null`.
+| `properties` | `{"year": {"type": "integer"}}` | Named properties of an `object` type.
+| `required` | `["year", "format"]` | List of required property names.
+| `additionalProperties` | `false` | Disallow extra properties not in `properties`.
+| `description` | `"The report year"` | Shown to the LLM as the parameter description. Critical for usability.
+| `enum` | `["pdf", "csv"]` | Constrain to a fixed set of values.
+| `minimum` / `maximum` | `2000` / `2100` | Numeric bounds (inclusive).
+| `exclusiveMinimum` / `exclusiveMaximum` | `0` / `100` | Exclusive numeric bounds.
+| `minLength` / `maxLength` | `1` / `64` | String length bounds.
+| `pattern` | `"^[a-z]+$"` | String regex constraint. Used for slug/identifier validation.
+| `format` | `"date"`, `"email"`, `"uri"` | Semantic string formats (not always validated).
+| `minItems` / `maxItems` | `1` / `10` | Array length bounds.
+| `items` | `{"type": "string"}` | Schema for each array element.
+| `default` | `"pdf"` | Default value if the argument is omitted.
+| `nullable` / `null` type | `"type": ["string", "null"]` | Allow null. In JSON Schema 2020-12: `"type": ["string","null"]`.
+| `$ref` | `"$ref": "#/definitions/UserId"` | Reference a reusable schema definition.
+| `anyOf` | `[{"type":"string"}, {"type":"integer"}]` | Union type.
+| `allOf` | `[{"$ref": "Base"}, {"properties": {...}}]` | Intersection / extension.
+| `oneOf` | `[{"required":["a"]}, {"required":["b"]}]` | Exactly one variant matches.
+|===
+
+== Comparison: What Cannot Be Expressed in MCP (vs. REST/CLI)
+
+[cols="1,2,3", options="header"]
+|===
+| Concept | REST equivalent | MCP equivalent / workaround
+
+| HTTP method semantics (GET/POST/DELETE) | Verb encodes intent (safe, idempotent) | Not applicable; tool name and description encode intent
+| URL path parameters | `/{id}` in the path | `arguments.id`
+| Query string | `?year=2024` | `arguments.year`
+| Request headers | `Authorization`, `Content-Type`, `Accept`, … | Not in `arguments`; auth via OAuth, format via `arguments`
+| HTTP cookies / session | `Cookie: session=abc` | Server-side env; no equivalent on the tool call level
+| Response status codes | 200, 404, 422, 500 | `isError: true` vs. `isError: false` — binary
+| Content negotiation (`Accept`) | `Accept: application/json` | Always returns JSON/text/image in `content[]`
+| Streaming output | SSE / chunked | Progress notifications (`notifications/progress`) + final result
+| Binary input (native) | `multipart/form-data`, `application/octet-stream` | Base64-encoded string in `arguments`, or resource URI
+| stdin pipe | `cat file \| cmd` | Not a native concept; pass file path as argument or use resource
+| Callbacks / webhooks | OpenAPI `callbacks`, `202 + Location` | Not supported; LLM must poll by calling the tool repeatedly
+| Pagination | `Link: <...>; rel="next"` | LLM calls tool again with cursor argument
+| HATEOAS / links | `_links`, `Link` header | Encode in text result; LLM interprets
+| ETags / conditional requests | `If-None-Match: "abc"` | Not applicable
+| Rate limit headers | `X-RateLimit-Remaining` | Return in text result; LLM should respect
+| Redirect | `301`, `Location` header | Not applicable; resolve server-side
+| CORS | `Access-Control-Allow-Origin` | Not applicable; handled by HTTP layer
+|===

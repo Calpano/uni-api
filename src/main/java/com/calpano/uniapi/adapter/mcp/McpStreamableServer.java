@@ -26,7 +26,6 @@ public class McpStreamableServer {
                 return;
             }
 
-            // Check if this is an initialize response to set session header
             String sessionHeader = ctx.header("Mcp-Session-Id");
             boolean isInit = body.contains("\"initialize\"");
             if (isInit) {

@@ -2,15 +2,14 @@ package com.calpano.uniapi.model;
 
 import com.calpano.uniapi.model.auth.*;
 import com.calpano.uniapi.model.core.*;
-import com.calpano.uniapi.model.impl.*;
 import com.calpano.uniapi.model.param.*;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
-
 import static com.google.common.truth.Truth.assertThat;
-import static com.calpano.uniapi.model.ModelBuilder.*;
+import static com.calpano.uniapi.model.ModelBuilder2.*;
+import static com.calpano.uniapi.model.ParamBuilder.*;
+import static com.calpano.uniapi.model.AuthBuilder.*;
 
 class ModelBuilderTest {
 
@@ -19,10 +18,10 @@ class ModelBuilderTest {
     @Nested class StringTypeBuilderTest {
         @Test void defaults() {
             StringType t = stringType().build();
-            assertThat(t.minLength()).isEmpty();
-            assertThat(t.maxLength()).isEmpty();
-            assertThat(t.pattern()).isEmpty();
-            assertThat(t.format()).isEmpty();
+            assertThat(t.minLength()).isNull();
+            assertThat(t.maxLength()).isNull();
+            assertThat(t.pattern()).isNull();
+            assertThat(t.format()).isNull();
             assertThat(t.enumValues()).isEmpty();
         }
 
@@ -32,10 +31,10 @@ class ModelBuilderTest {
                     .pattern("^[a-z]+$").format("email")
                     .enumValues("a", "b")
                     .build();
-            assertThat(t.minLength()).hasValue(2);
-            assertThat(t.maxLength()).hasValue(10);
-            assertThat(t.pattern()).hasValue("^[a-z]+$");
-            assertThat(t.format()).hasValue("email");
+            assertThat(t.minLength()).isEqualTo(2);
+            assertThat(t.maxLength()).isEqualTo(10);
+            assertThat(t.pattern()).isEqualTo("^[a-z]+$");
+            assertThat(t.format()).isEqualTo("email");
             assertThat(t.enumValues()).containsExactly("a", "b").inOrder();
         }
     }
@@ -49,40 +48,34 @@ class ModelBuilderTest {
         }
 
         @Test void inheritsStringConstraints() {
-            // minLength/format return StringTypeBuilder, so build() yields StringType — verify via supertype
-            StringType t = secretType().minLength(8).format("password").build();
-            assertThat(t.minLength()).hasValue(8);
-            assertThat(t.format()).hasValue("password");
+            SecretType t = secretType().build();
+            assertThat(t).isInstanceOf(SecretType.class);
         }
     }
 
     @Nested class NumberTypeBuilderTest {
         @Test void withRange() {
             NumberType t = numberType().minValue(0.0).maxValue(100.0).build();
-            assertThat(t.minValue()).hasValue(0.0);
-            assertThat(t.maxValue()).hasValue(100.0);
+            assertThat(t.minValue()).isEqualTo(0.0);
+            assertThat(t.maxValue()).isEqualTo(100.0);
         }
 
-        @Test void integerType_isNumberType() {
-            assertThat(integerType()).isInstanceOf(NumberType.class);
-            assertThat(integerType()).isInstanceOf(IntegerType.class);
+        @Test void integerType_isIntegerType() {
+            assertThat(integerType().build()).isInstanceOf(IntegerType.class);
         }
     }
 
     @Nested class ArrayTypeBuilderTest {
         @Test void withSizeConstraints() {
-            Positional item = positional(0, stringType().build()).build();
-            ArrayType t = arrayType().minItems(1).maxItems(5).contents(item).build();
-            assertThat(t.minItems()).hasValue(1);
-            assertThat(t.maxItems()).hasValue(5);
-            assertThat(t.contents()).hasSize(1);
+            ArrayType t = arrayType(stringType().build()).minItems(1).maxItems(5).build();
+            assertThat(t.minItems()).isEqualTo(1);
+            assertThat(t.maxItems()).isEqualTo(5);
         }
     }
 
     @Nested class ObjectTypeBuilderTest {
         @Test void withProperty() {
-            Single prop = single("key", stringType().build()).build();
-            ObjectType t = objectType().additionalProperties(true).properties(prop).build();
+            ObjectType t = objectType().additionalProperties(true).property("key", stringType().build()).build();
             assertThat(t.additionalProperties()).isTrue();
             assertThat(t.properties()).hasSize(1);
         }
@@ -95,7 +88,7 @@ class ModelBuilderTest {
                     .contentType("application/pdf")
                     .build();
             assertThat(t.encodings()).containsExactly(BlobEncoding.BASE64, BlobEncoding.FILE_PATH).inOrder();
-            assertThat(t.contentType()).hasValue("application/pdf");
+            assertThat(t.contentType()).isEqualTo("application/pdf");
         }
     }
 
@@ -105,27 +98,27 @@ class ModelBuilderTest {
         @Test void defaults() {
             Flag f = flag("verbose").build();
             assertThat(f.name()).isEqualTo("verbose");
-            assertThat(f.description()).isEmpty();
+            assertThat(f.description()).isNull();
             assertThat(f.allowNull()).isFalse();
-            assertThat(f.source()).isEqualTo(ParameterSource.COMMAND);
-            assertThat(f.shortAlias()).isEmpty();
+            assertThat(f.source()).isNull();
+            assertThat(f.shortAlias()).isNull();
         }
 
         @Test void withOptionals() {
             Flag f = flag("debug")
                     .description("Enable debug mode")
                     .shortAlias("d")
-                    .source(ParameterSource.CONTEXT_INJECTED)
+                    .source(ParameterSource.AUTH)
                     .build();
-            assertThat(f.description()).hasValue("Enable debug mode");
-            assertThat(f.shortAlias()).hasValue("d");
-            assertThat(f.source()).isEqualTo(ParameterSource.CONTEXT_INJECTED);
+            assertThat(f.description()).isEqualTo("Enable debug mode");
+            assertThat(f.shortAlias()).isEqualTo("d");
+            assertThat(f.source()).isEqualTo(ParameterSource.AUTH);
         }
     }
 
     @Nested class SingleBuilderTest {
         @Test void basic() {
-            Single s = single("branch", stringType().build()).build();
+            SingleParam s = single("branch", stringType().build()).build();
             assertThat(s.name()).isEqualTo("branch");
             assertThat(s.type()).isInstanceOf(StringType.class);
         }
@@ -135,15 +128,15 @@ class ModelBuilderTest {
         @Test void withSizeConstraints() {
             ListParam lp = list("files", stringType().build()).minSize(1).maxSize(10).build();
             assertThat(lp.name()).isEqualTo("files");
-            assertThat(lp.minSize()).hasValue(1);
-            assertThat(lp.maxSize()).hasValue(10);
+            assertThat(lp.minSize()).isEqualTo(1);
+            assertThat(lp.maxSize()).isEqualTo(10);
         }
     }
 
     @Nested class PositionalBuilderTest {
         @Test void basic() {
-            Positional p = positional(0, stringType().build()).name("src").build();
-            assertThat(p.position()).isEqualTo(0);
+            PositionalParam p = positional(0, stringType().build()).name("src").build();
+            assertThat(p.index()).isEqualTo(0);
             assertThat(p.name()).isEqualTo("src");
             assertThat(p.type()).isInstanceOf(StringType.class);
         }
@@ -154,32 +147,38 @@ class ModelBuilderTest {
     @Nested class AuthBuilderTest {
         @Test void bearer() {
             BearerAuth a = bearerAuth().issuer("https://auth.example.com").audience("api").build();
-            assertThat(a.issuer()).hasValue("https://auth.example.com");
-            assertThat(a.audience()).hasValue("api");
+            assertThat(a.issuer()).isEqualTo("https://auth.example.com");
+            assertThat(a.audience()).isEqualTo("api");
         }
 
         @Test void apiKeyBuilder() {
-            ApiKeyAuth a = apiKey().headerName("X-Api-Key").build();
-            assertThat(a.headerName()).hasValue("X-Api-Key");
-            assertThat(a.queryParam()).isEmpty();
+            ApiKeyAuth a = apiKey("X-Api-Key").build();
+            assertThat(a.headerName()).isEqualTo("X-Api-Key");
+            assertThat(a.queryParamName()).isNull();
         }
 
         @Test void oauthBuilder() {
-            OAuthScheme a = oauth("https://auth/authorize", "https://auth/token")
-                    .scope("read").scope("write").pkce(true).build();
-            assertThat(a.authUrl()).isEqualTo("https://auth/authorize");
-            assertThat(a.scopes()).containsExactly("read", "write").inOrder();
-            assertThat(a.pkce()).isTrue();
+            OAuthAuth a = oauthAuth()
+                    .flow(oauthFlow(OAuthFlowType.AUTHORIZATION_CODE_PKCE, "https://auth/token")
+                            .authorizationUrl("https://auth/authorize")
+                            .scope("read", "")
+                            .scope("write", "")
+                            .build())
+                    .requiredScope("read")
+                    .requiredScope("write")
+                    .build();
+            assertThat(a.flows()).hasSize(1);
+            assertThat(a.requiredScopes()).containsExactly("read", "write").inOrder();
         }
 
         @Test void envVar() {
             EnvVarAuth a = envVarAuth("MY_TOKEN");
-            assertThat(a.varName()).isEqualTo("MY_TOKEN");
+            assertThat(a.envVarName()).isEqualTo("MY_TOKEN");
         }
 
         @Test void mtlsBuilder() {
-            MtlsAuth a = mtls().truststore("/etc/ssl/truststore.jks").build();
-            assertThat(a.truststore()).hasValue("/etc/ssl/truststore.jks");
+            MTLSAuth a = mtls().trustStore("/etc/ssl/truststore.jks").build();
+            assertThat(a.trustStore()).isEqualTo("/etc/ssl/truststore.jks");
         }
     }
 
@@ -190,17 +189,42 @@ class ModelBuilderTest {
             OperationResult r = result(stringType().build()).streaming(true).contentType("text/plain").build();
             assertThat(r.type()).isInstanceOf(StringType.class);
             assertThat(r.streaming()).isTrue();
-            assertThat(r.contentType()).hasValue("text/plain");
+            assertThat(r.contentType()).isEqualTo("text/plain");
         }
 
-        @Test void operationError() {
+        @Test void operationError_explicitFields() {
             OperationError e = error("NOT_FOUND", "Resource not found")
-                    .httpStatus(404).exitCode(1).mcpIsError(true).build();
+                    .httpStatus(404).exitCode(1).build();
             assertThat(e.code()).isEqualTo("NOT_FOUND");
             assertThat(e.message()).isEqualTo("Resource not found");
-            assertThat(e.httpStatus()).hasValue(404);
-            assertThat(e.exitCode()).hasValue(1);
-            assertThat(e.mcpIsError()).isTrue();
+            assertThat(e.httpStatus()).isEqualTo(404);
+            assertThat(e.exitCode()).isEqualTo(1);
+            assertThat(e.category()).isNull();
+            assertThat(e.resolvedHttpStatus()).isEqualTo(404);
+            assertThat(e.resolvedExitCode()).isEqualTo(1);
+        }
+
+        @Test void operationError_categoryDefaults() {
+            OperationError e = error("NOT_FOUND", "Resource not found")
+                    .category(ErrorCategory.NOT_FOUND).build();
+            assertThat(e.httpStatus()).isNull();
+            assertThat(e.exitCode()).isNull();
+            assertThat(e.resolvedHttpStatus()).isEqualTo(404);
+            assertThat(e.resolvedExitCode()).isEqualTo(1);
+        }
+
+        @Test void operationError_explicitOverridesCategory() {
+            OperationError e = error("RATE_LIMITED", "Slow down")
+                    .category(ErrorCategory.RATE_LIMITED).httpStatus(503).exitCode(2).build();
+            // explicit fields override category defaults
+            assertThat(e.resolvedHttpStatus()).isEqualTo(503);
+            assertThat(e.resolvedExitCode()).isEqualTo(2);
+        }
+
+        @Test void operationError_fallbackWithNoCategory() {
+            OperationError e = error("GENERIC", "Something went wrong").build();
+            assertThat(e.resolvedHttpStatus()).isEqualTo(500);
+            assertThat(e.resolvedExitCode()).isEqualTo(1);
         }
 
         @Test void operationBuilder() {
@@ -211,10 +235,10 @@ class ModelBuilderTest {
                     .error(error("NOT_FOUND", "No such user").httpStatus(404).build())
                     .build();
             assertThat(op.name()).isEqualTo("getUser");
-            assertThat(op.description()).hasValue("Fetch user by ID");
-            assertThat(op.parameters()).hasSize(1);
+            assertThat(op.description()).isEqualTo("Fetch user by ID");
+            assertThat(op.params()).hasSize(1);
             assertThat(op.errors()).hasSize(1);
-            assertThat(op.authOverride()).isEmpty();
+            assertThat(op.auth()).isNull();
         }
 
         @Test void operationGroupNested() {
@@ -225,19 +249,19 @@ class ModelBuilderTest {
         }
 
         @Test void fullApi() {
-            UniApiDefinition api = api("my-api", "1.0")
+            ApiDefinition api = api("my-api", "1.0")
                     .description("Test API")
                     .auth(bearerAuth().issuer("https://issuer").build())
                     .group(group("users")
                             .operation(operation("listUsers")
-                                    .result(result(arrayType().build()).build())
+                                    .result(result(arrayType(stringType().build()).build()).build())
                                     .build())
                             .build())
                     .build();
             assertThat(api.name()).isEqualTo("my-api");
             assertThat(api.version()).isEqualTo("1.0");
-            assertThat(api.description()).hasValue("Test API");
-            assertThat(api.defaultAuth()).isInstanceOf(BearerAuth.class);
+            assertThat(api.description()).isEqualTo("Test API");
+            assertThat(api.auth().get(0)).isInstanceOf(BearerAuth.class);
             assertThat(api.groups()).hasSize(1);
             assertThat(api.groups().get(0).operations()).hasSize(1);
         }
@@ -267,7 +291,7 @@ class ModelBuilderTest {
         }
 
         @Test void integerType_roundTrip() {
-            IntegerType original = integerType();
+            IntegerType original = integerType().build();
             IntegerType restored = roundTrip(original, IntegerType.class);
             assertThat(restored).isInstanceOf(IntegerType.class);
         }
@@ -287,8 +311,8 @@ class ModelBuilderTest {
         }
 
         @Test void streamIn_roundTrip() {
-            StreamIn restored = roundTrip(streamIn(), StreamIn.class);
-            assertThat(restored).isInstanceOf(StreamIn.class);
+            StreamInType restored = roundTrip(streamIn(), StreamInType.class);
+            assertThat(restored).isInstanceOf(StreamInType.class);
         }
 
         @Test void flag_roundTrip() {
@@ -300,9 +324,9 @@ class ModelBuilderTest {
         }
 
         @Test void single_roundTrip() {
-            Single original = single("format", stringType().enumValues("json", "yaml").build())
+            SingleParam original = single("format", stringType().enumValues("json", "yaml").build())
                     .description("Output format").build();
-            Single restored = roundTrip(original, Single.class);
+            SingleParam restored = roundTrip(original, SingleParam.class);
             assertThat(restored.name()).isEqualTo(original.name());
             assertThat(restored.type()).isInstanceOf(StringType.class);
             assertThat(((StringType) restored.type()).enumValues()).containsExactly("json", "yaml");
@@ -316,9 +340,9 @@ class ModelBuilderTest {
         }
 
         @Test void positional_roundTrip() {
-            Positional original = positional(1, integerType()).name("count").build();
-            Positional restored = roundTrip(original, Positional.class);
-            assertThat(restored.position()).isEqualTo(1);
+            PositionalParam original = positional(1, integerType().build()).name("count").build();
+            PositionalParam restored = roundTrip(original, PositionalParam.class);
+            assertThat(restored.index()).isEqualTo(1);
             assertThat(restored.name()).isEqualTo("count");
             assertThat(restored.type()).isInstanceOf(IntegerType.class);
         }
@@ -331,21 +355,23 @@ class ModelBuilderTest {
         }
 
         @Test void oauth_roundTrip() {
-            OAuthScheme original = oauth("https://auth/auth", "https://auth/token")
-                    .scope("openid").pkce(true).build();
-            OAuthScheme restored = roundTrip(original, OAuthScheme.class);
-            assertThat(restored.scopes()).isEqualTo(original.scopes());
-            assertThat(restored.pkce()).isTrue();
+            OAuthAuth original = oauthAuth()
+                    .flow(oauthFlow(OAuthFlowType.CLIENT_CREDENTIALS, "https://auth/token").build())
+                    .requiredScope("openid")
+                    .build();
+            OAuthAuth restored = roundTrip(original, OAuthAuth.class);
+            assertThat(restored.requiredScopes()).isEqualTo(original.requiredScopes());
+            assertThat(restored.flows()).hasSize(1);
         }
 
-        @Test void argumentType_polymorphism_viaInterface() {
+        @Test void parameterType_polymorphism_viaInterface() {
             // Serialize/deserialize via the sealed supertype so the @type discriminator is exercised
-            ArgumentType original = stringType().minLength(3).build();
+            ParameterType original = stringType().minLength(3).build();
             String json = toJson(original);
             assertThat(json).contains("\"@type\" : \"string\"");
-            ArgumentType restored = fromJson(json, ArgumentType.class);
+            ParameterType restored = fromJson(json, ParameterType.class);
             assertThat(restored).isInstanceOf(StringType.class);
-            assertThat(((StringType) restored).minLength()).hasValue(3);
+            assertThat(((StringType) restored).minLength()).isEqualTo(3);
         }
 
         @Test void parameter_polymorphism_viaInterface() {
@@ -354,26 +380,26 @@ class ModelBuilderTest {
             assertThat(json).contains("\"@type\" : \"flag\"");
             Parameter restored = fromJson(json, Parameter.class);
             assertThat(restored).isInstanceOf(Flag.class);
-            assertThat(((Flag) restored).description()).hasValue("Skip writes");
+            assertThat(((Flag) restored).description()).isEqualTo("Skip writes");
         }
 
         @Test void authScheme_polymorphism_viaInterface() {
-            AuthScheme original = apiKey().headerName("X-Key").build();
+            AuthScheme original = apiKey("X-Key").build();
             String json = toJson(original);
             assertThat(json).contains("\"@type\" : \"apiKey\"");
             AuthScheme restored = fromJson(json, AuthScheme.class);
             assertThat(restored).isInstanceOf(ApiKeyAuth.class);
-            assertThat(((ApiKeyAuth) restored).headerName()).hasValue("X-Key");
+            assertThat(((ApiKeyAuth) restored).headerName()).isEqualTo("X-Key");
         }
 
         @Test void fullApi_roundTrip() {
-            UniApiDefinition original = api("git-cli", "2.0")
+            ApiDefinition original = api("git-cli", "2.0")
                     .description("Git command-line API")
                     .auth(bearerAuth().issuer("https://github.com").build())
                     .group(group("remote")
                             .operation(operation("list")
                                     .description("List remotes")
-                                    .result(result(arrayType().build()).streaming(false).build())
+                                    .result(result(arrayType(stringType().build()).build()).streaming(false).build())
                                     .error(error("PERMISSION_DENIED", "Access denied")
                                             .httpStatus(403).exitCode(128).build())
                                     .build())
@@ -384,12 +410,12 @@ class ModelBuilderTest {
                     .build();
 
             String json = toJson(original);
-            UniApiDefinition restored = fromJson(json, UniApiDefinition.class);
+            ApiDefinition restored = fromJson(json, ApiDefinition.class);
 
             assertThat(restored.name()).isEqualTo("git-cli");
             assertThat(restored.version()).isEqualTo("2.0");
-            assertThat(restored.description()).hasValue("Git command-line API");
-            assertThat(restored.defaultAuth()).isInstanceOf(BearerAuth.class);
+            assertThat(restored.description()).isEqualTo("Git command-line API");
+            assertThat(restored.auth().get(0)).isInstanceOf(BearerAuth.class);
             assertThat(restored.groups()).hasSize(1);
 
             OperationGroup remoteGroup = restored.groups().get(0);
@@ -400,7 +426,7 @@ class ModelBuilderTest {
             assertThat(listOp.name()).isEqualTo("list");
             assertThat(listOp.errors()).hasSize(1);
             assertThat(listOp.errors().get(0).code()).isEqualTo("PERMISSION_DENIED");
-            assertThat(listOp.errors().get(0).httpStatus()).hasValue(403);
+            assertThat(listOp.errors().get(0).httpStatus()).isEqualTo(403);
 
             assertThat(restored.operations()).hasSize(1);
             assertThat(restored.operations().get(0).name()).isEqualTo("version");

@@ -60,21 +60,21 @@
               }
             } ]
           },
-          "streaming" : false
+          "streaming" : false,
+          "acceptableContentTypes" : [ ]
         },
         "errors" : [ {
           "code" : "UNAUTHORIZED",
           "message" : "Authentication required",
-          "httpStatus" : 401,
-          "exitCode" : 2,
-          "mcpIsError" : true
+          "category" : "UNAUTHORIZED",
+          "exitCode" : 2
         }, {
           "code" : "INTERNAL_ERROR",
           "message" : "Unexpected server error",
-          "httpStatus" : 500,
-          "exitCode" : 128,
-          "mcpIsError" : true
-        } ]
+          "category" : "SERVER_ERROR",
+          "exitCode" : 128
+        } ],
+        "callbacks" : [ ]
       }, {
         "name" : "getUser",
         "description" : "Fetch a single user by name",
@@ -116,21 +116,21 @@
               }
             } ]
           },
-          "streaming" : false
+          "streaming" : false,
+          "acceptableContentTypes" : [ ]
         },
         "errors" : [ {
           "code" : "NOT_FOUND",
           "message" : "Resource not found",
           "httpStatus" : 404,
-          "exitCode" : 1,
-          "mcpIsError" : false
+          "exitCode" : 1
         }, {
           "code" : "UNAUTHORIZED",
           "message" : "Authentication required",
-          "httpStatus" : 401,
-          "exitCode" : 2,
-          "mcpIsError" : true
-        } ]
+          "category" : "UNAUTHORIZED",
+          "exitCode" : 2
+        } ],
+        "callbacks" : [ ]
       }, {
         "name" : "countUsers",
         "description" : "Return the total user count",
@@ -140,15 +140,16 @@
             "@type" : "integer",
             "enumValues" : [ ]
           },
-          "streaming" : false
+          "streaming" : false,
+          "acceptableContentTypes" : [ ]
         },
         "errors" : [ {
           "code" : "INTERNAL_ERROR",
           "message" : "Unexpected server error",
-          "httpStatus" : 500,
-          "exitCode" : 128,
-          "mcpIsError" : true
-        } ]
+          "category" : "SERVER_ERROR",
+          "exitCode" : 128
+        } ],
+        "callbacks" : [ ]
       } ]
     }, {
       "name" : "admin",
@@ -248,33 +249,30 @@
             "pattern" : "^[a-zA-Z0-9_-]+$",
             "enumValues" : [ ]
           },
-          "streaming" : false
+          "streaming" : false,
+          "acceptableContentTypes" : [ ]
         },
         "errors" : [ {
           "code" : "BAD_REQUEST",
           "message" : "Invalid input",
-          "httpStatus" : 400,
-          "exitCode" : 4,
-          "mcpIsError" : false
+          "category" : "CLIENT_INPUT",
+          "exitCode" : 4
         }, {
           "code" : "UNAUTHORIZED",
           "message" : "Authentication required",
-          "httpStatus" : 401,
-          "exitCode" : 2,
-          "mcpIsError" : true
+          "category" : "UNAUTHORIZED",
+          "exitCode" : 2
         }, {
           "code" : "FORBIDDEN",
           "message" : "Insufficient permissions",
-          "httpStatus" : 403,
-          "exitCode" : 3,
-          "mcpIsError" : false
+          "category" : "FORBIDDEN"
         }, {
           "code" : "INTERNAL_ERROR",
           "message" : "Unexpected server error",
-          "httpStatus" : 500,
-          "exitCode" : 128,
-          "mcpIsError" : true
-        } ]
+          "category" : "SERVER_ERROR",
+          "exitCode" : 128
+        } ],
+        "callbacks" : [ ]
       }, {
         "name" : "uploadAvatar",
         "description" : "Upload a user's avatar image",
@@ -308,26 +306,26 @@
             "contentType" : "image/*"
           },
           "streaming" : false,
-          "contentType" : "image/png"
+          "contentType" : "image/png",
+          "acceptableContentTypes" : [ ]
         },
         "errors" : [ {
           "code" : "NOT_FOUND",
           "message" : "Resource not found",
           "httpStatus" : 404,
-          "exitCode" : 1,
-          "mcpIsError" : false
+          "exitCode" : 1
         }, {
           "code" : "BAD_REQUEST",
           "message" : "Invalid input",
-          "httpStatus" : 400,
-          "exitCode" : 4,
-          "mcpIsError" : false
+          "category" : "CLIENT_INPUT",
+          "exitCode" : 4
         } ],
         "authOverride" : {
           "@type" : "apiKey",
           "headerName" : "X-Api-Key",
           "queryParam" : "api_key"
-        }
+        },
+        "callbacks" : [ ]
       } ]
     } ],
     "operations" : [ {
@@ -424,26 +422,26 @@
           "enumValues" : [ ]
         },
         "streaming" : true,
-        "contentType" : "text/event-stream"
+        "contentType" : "text/event-stream",
+        "acceptableContentTypes" : [ ]
       },
       "errors" : [ {
         "code" : "UNAUTHORIZED",
         "message" : "Authentication required",
-        "httpStatus" : 401,
-        "exitCode" : 2,
-        "mcpIsError" : true
+        "category" : "UNAUTHORIZED",
+        "exitCode" : 2
       }, {
         "code" : "INTERNAL_ERROR",
         "message" : "Unexpected server error",
-        "httpStatus" : 500,
-        "exitCode" : 128,
-        "mcpIsError" : true
+        "category" : "SERVER_ERROR",
+        "exitCode" : 128
       } ],
       "authOverride" : {
         "@type" : "bearer",
         "issuer" : "https://auth.example.com",
         "audience" : "my-api"
-      }
+      },
+      "callbacks" : [ ]
     } ]
   } ],
   "operations" : [ {
@@ -456,9 +454,11 @@
         "enumValues" : [ ]
       },
       "streaming" : false,
-      "contentType" : "text/plain"
+      "contentType" : "text/plain",
+      "acceptableContentTypes" : [ ]
     },
-    "errors" : [ ]
+    "errors" : [ ],
+    "callbacks" : [ ]
   } ],
   "defaultAuth" : {
     "@type" : "oauth",

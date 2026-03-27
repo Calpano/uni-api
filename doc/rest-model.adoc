@@ -1,0 +1,767 @@
+= REST API Model: Complete Reference
+:toc: left
+:toc-title: Contents
+:toclevels: 3
+:sectnums:
+:icons: font
+:source-highlighter: highlight.js
+
+This document is an exhaustive reference for every expressible concept in an HTTP/REST API.
+Its purpose is to provide a complete vocabulary for fine-grained mapping to other API models
+(CLI, MCP, uni-api).
+
+== Request Identity
+
+=== URL Structure
+
+[cols="1,2,3", options="header"]
+|===
+| Component | Example | Notes
+
+| Scheme | `https://` | Protocol; `http` or `https`. Determines TLS requirement.
+| Authority | `api.example.com:443` | Host + optional port. Used for routing and CORS.
+| Path | `/v2/users/42/reports` | Hierarchical resource identifier. Case-sensitive per RFC 3986.
+| Query string | `?year=2024&format=json` | Key-value pairs after `?`. Order is not significant.
+| Fragment | `#section` | Client-side only — never sent to the server.
+|===
+
+=== Path Parameters
+
+Variables embedded in the URL path that identify a specific resource instance.
+
+[cols="1,2,3", options="header"]
+|===
+| Pattern | Example | Semantics
+
+| Simple | `/users/{id}` | Single scalar value; URL-encoded.
+| Multi-segment | `/files/{+path}` | Matches slashes; captures an arbitrary sub-path.
+| Optional segment | `/orgs/{org}/repos` | Entire segment may be absent; separate path needed.
+| Matrix params | `/search;q=foo;lang=en` | Rare; avoid in modern APIs.
+|===
+
+NOTE: Path parameters are always required and always identify *which* resource is targeted.
+They are never used for filtering or options — that is the role of query parameters.
+
+=== Query Parameters
+
+Key-value pairs appended to the URL after `?`, used for filtering, sorting, pagination, and options.
+
+[cols="1,2,3", options="header"]
+|===
+| Style | Example | Notes
+
+| Single scalar | `?year=2024` | Most common form.
+| Multi-value (repeated key) | `?tag=a&tag=b` | Server collects into a list.
+| Comma-separated | `?tags=a,b,c` | Single key; server splits on comma.
+| Deep object | `?filter[name]=alice&filter[role]=admin` | Bracket notation for nested objects.
+| Exploded object | `?name=alice&role=admin` | Flat; ambiguous without a schema.
+| Boolean flag | `?verbose` or `?verbose=true` | Presence alone may mean `true`.
+|===
+
+== HTTP Methods
+
+[cols="1,1,1,3", options="header"]
+|===
+| Method | Safe | Idempotent | Semantics
+
+| `GET` | Yes | Yes | Read a resource. No side effects. Response may be cached.
+| `HEAD` | Yes | Yes | Like GET but no response body. Used for existence checks and ETag reads.
+| `OPTIONS` | Yes | Yes | Returns allowed methods and CORS preflight info.
+| `POST` | No | No | Create a new resource or trigger an action. Non-idempotent.
+| `PUT` | No | Yes | Replace the entire resource at the given URL.
+| `PATCH` | No | No* | Partial update. Idempotent only if the patch is idempotent (e.g. JSON Merge Patch).
+| `DELETE` | No | Yes | Remove the resource. Subsequent DELETEs return 404 or 204 (both acceptable).
+| `TRACE` | Yes | Yes | Echo the request back. Disabled on most servers (security risk).
+| `CONNECT` | No | No | Establish a tunnel. Used by HTTP proxies for TLS passthrough.
+|===
+
+NOTE: "Safe" means no observable server-side side effects. Clients and caches rely on this
+guarantee to repeat requests freely. Never use GET for mutations.
+
+== Request Headers
+
+=== Authentication Headers
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `Authorization` | `Bearer eyJhbGci...` | Primary auth carrier. Scheme prefix is mandatory.
+| `Authorization` | `Basic dXNlcjpwYXNz` | Base64(user:password). Only over TLS.
+| `Authorization` | `Digest username="u", realm="r", ...` | Challenge-response; rarely used in APIs.
+| `Authorization` | `HMAC-SHA256 keyId="k1", signature="..."` | Common in AWS (Signature V4) and similar.
+| `X-Api-Key` | `abc123def456` | Simple API key. Conventionally a custom header.
+| `Cookie` | `session=abc; __Secure-token=xyz` | Session cookie or persistent auth token.
+| `Proxy-Authorization` | `Bearer <token>` | Auth for intermediate proxy, not the origin server.
+|===
+
+=== Content Negotiation Headers
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `Content-Type` (request) | `application/json; charset=utf-8` | Media type of the request body. Required when a body is present.
+| `Accept` | `application/json, text/csv;q=0.8, */*;q=0.5` | Ordered preference list for the response media type. `q` = quality factor (0–1).
+| `Accept-Encoding` | `gzip, br, deflate` | Preferred transfer compression algorithms.
+| `Accept-Language` | `en-US, en;q=0.9, de;q=0.5` | Preferred natural language for the response.
+| `Accept-Charset` | `utf-8, iso-8859-1;q=0.5` | Deprecated; UTF-8 is assumed. Ignore.
+| `Accept-Ranges` | `bytes` | Server advertises partial-range support (in response); client echoes in request.
+|===
+
+=== Conditional / Caching Headers
+
+Used to avoid unnecessary data transfer and to implement optimistic concurrency.
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `If-None-Match` | `"abc123"` | GET: return 304 if ETag matches (cache hit).
+| `If-Match` | `"abc123"` | PUT/PATCH/DELETE: proceed only if ETag matches (optimistic lock).
+| `If-Modified-Since` | `Wed, 21 Oct 2020 07:28:00 GMT` | Return 304 if not modified since this date.
+| `If-Unmodified-Since` | `Wed, 21 Oct 2020 07:28:00 GMT` | Proceed only if not modified since date.
+| `Cache-Control` (request) | `no-cache`, `max-age=0` | Client cache directives. `no-cache` forces revalidation.
+| `Pragma` | `no-cache` | HTTP/1.0 compat. Equivalent to `Cache-Control: no-cache`.
+|===
+
+=== Range / Partial Content Headers
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `Range` | `bytes=0-1023` | Request a byte range of the resource (for resumable downloads).
+| `If-Range` | `"abc123"` or date | Conditional range: only if the resource has not changed.
+|===
+
+=== Routing and Tracing Headers
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `X-Request-Id` | `550e8400-e29b-41d4-a716-446655440000` | Client-generated correlation ID. Echoed in the response.
+| `X-Correlation-Id` | `req-abc123` | Distributed tracing correlation. May differ from Request-Id.
+| `Traceparent` | `00-0af7651...` | W3C Trace Context standard. Preferred over proprietary headers.
+| `Tracestate` | `vendor=abc123` | Vendor-specific trace state.
+| `X-Forwarded-For` | `203.0.113.1, 198.51.100.5` | Originating client IP after proxies. Not trustworthy without validation.
+| `X-Forwarded-Host` | `api.example.com` | Original host header before proxy rewrite.
+| `X-Forwarded-Proto` | `https` | Original scheme before proxy terminates TLS.
+| `Forwarded` | `for=192.0.2.60;proto=http;by=203.0.113.43` | RFC 7239 standard version of X-Forwarded-* headers.
+| `Host` | `api.example.com` | Required in HTTP/1.1. Identifies the virtual host.
+|===
+
+=== CORS Headers (Request)
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `Origin` | `https://app.example.com` | Present on all cross-origin requests. Server checks against allow-list.
+| `Access-Control-Request-Method` | `POST` | Preflight: the method the browser intends to use.
+| `Access-Control-Request-Headers` | `Authorization, Content-Type` | Preflight: the custom headers the browser intends to send.
+|===
+
+=== Transport and Protocol Headers
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `Connection` | `keep-alive`, `close`, `Upgrade` | Controls persistent connections or protocol upgrade.
+| `Upgrade` | `websocket`, `h2c` | Request protocol upgrade (WebSocket, HTTP/2 cleartext).
+| `TE` | `trailers`, `gzip` | Indicates client support for trailers and transfer encodings.
+| `Transfer-Encoding` | `chunked` | Rarely set by API clients; managed by HTTP libraries.
+| `Content-Length` | `348` | Byte length of the request body. Set automatically.
+| `Expect` | `100-continue` | Client pauses body transmission until server sends 100 Continue.
+|===
+
+=== Custom and Application-Specific Headers
+
+By convention, custom headers use an `X-` prefix (deprecated by RFC 6648 but still
+universally used in practice).
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `X-Api-Version` | `2024-01-01` | Date-stamped API version. Used by Stripe, Anthropic.
+| `X-Idempotency-Key` | `550e8400-uuid` | Client-generated key for safe retries of POST/PATCH.
+| `X-Rate-Limit-Bypass` | `internal-token` | Internal header to bypass rate limits in trusted contexts.
+| `X-Tenant-Id` | `org-42` | Multi-tenant routing.
+| `X-Feature-Flags` | `new_ui=true,beta=false` | Runtime feature flag overrides.
+|===
+
+== Request Body
+
+=== Media Types
+
+[cols="1,2,3", options="header"]
+|===
+| Content-Type | Use case | Notes
+
+| `application/json` | Structured API calls | Default for REST APIs. UTF-8 assumed.
+| `application/x-www-form-urlencoded` | HTML form submission | Key=value pairs URL-encoded in body. No binary.
+| `multipart/form-data` | File uploads | Multiple parts; each part has its own Content-Type. Required for binary.
+| `application/octet-stream` | Raw binary upload | Single binary blob; no structure.
+| `text/plain` | Plain text | Rare in modern APIs.
+| `application/xml` | XML payload | Legacy integrations.
+| `application/json-patch+json` | JSON Patch (`PATCH`) | RFC 6902 operation array.
+| `application/merge-patch+json` | JSON Merge Patch (`PATCH`) | RFC 7396 partial object.
+| `application/graphql` | GraphQL query | `query` field in body.
+| `application/grpc` | gRPC | Binary protobuf framing. Not typical REST.
+|===
+
+=== Body Structure Patterns
+
+Request body fields::
+Top-level JSON properties. May be nested objects.
+
+Envelope pattern::
+A wrapper object containing both data and metadata:
++
+[source,json]
+----
+{ "data": { ... }, "meta": { "dryRun": true } }
+----
+
+Flat pattern::
+All fields at the top level. Simpler but can lead to naming conflicts.
+
+Array body::
+A JSON array as the root value (bulk operations):
++
+[source,json]
+----
+[{ "id": 1, "action": "delete" }, { "id": 2, "action": "update" }]
+----
+
+== Response Status Codes
+
+=== 1xx Informational
+
+[cols="1,2,3", options="header"]
+|===
+| Code | Name | When to use
+
+| 100 | Continue | Server acknowledges `Expect: 100-continue` — client may send body.
+| 101 | Switching Protocols | Server agrees to `Upgrade` (WebSocket, h2c).
+| 102 | Processing | Server is processing; used by WebDAV for long operations.
+| 103 | Early Hints | Server sends response headers early (preload links).
+|===
+
+=== 2xx Success
+
+[cols="1,2,3", options="header"]
+|===
+| Code | Name | When to use
+
+| 200 | OK | Standard success. Response body contains the result.
+| 201 | Created | Resource successfully created. `Location` header points to the new resource.
+| 202 | Accepted | Request accepted for async processing. `Location` header for polling.
+| 203 | Non-Authoritative Information | Response was transformed by a proxy.
+| 204 | No Content | Success with no body (DELETE, PUT that replaces with no diff).
+| 206 | Partial Content | Response to `Range` request. `Content-Range` header present.
+| 207 | Multi-Status | WebDAV / bulk operations; body contains per-item statuses.
+| 208 | Already Reported | WebDAV; de-duplicates bindings in a DAV response.
+|===
+
+=== 3xx Redirection
+
+[cols="1,2,3", options="header"]
+|===
+| Code | Name | When to use
+
+| 301 | Moved Permanently | Permanent URL change. Client should update bookmarks.
+| 302 | Found | Temporary redirect. Method may change to GET.
+| 303 | See Other | After a POST, redirect to the new resource with GET.
+| 304 | Not Modified | Conditional GET cache hit. No body.
+| 307 | Temporary Redirect | Temporary; method and body must NOT change.
+| 308 | Permanent Redirect | Permanent; method and body must NOT change.
+|===
+
+=== 4xx Client Errors
+
+[cols="1,2,3", options="header"]
+|===
+| Code | Name | When to use
+
+| 400 | Bad Request | Malformed syntax or invalid JSON. Generic client error.
+| 401 | Unauthorized | Authentication missing or invalid. `WWW-Authenticate` header required.
+| 402 | Payment Required | Reserved; used by some SaaS for billing enforcement.
+| 403 | Forbidden | Authenticated but not permitted. Do not reveal why.
+| 404 | Not Found | Resource does not exist at this URL.
+| 405 | Method Not Allowed | HTTP method not supported. `Allow` header lists valid methods.
+| 406 | Not Acceptable | Cannot produce a response matching the `Accept` header.
+| 407 | Proxy Authentication Required | Like 401 but for proxies.
+| 408 | Request Timeout | Client was too slow to send the request.
+| 409 | Conflict | State conflict: duplicate key, optimistic lock violation, concurrent edit.
+| 410 | Gone | Resource existed but has been permanently deleted.
+| 411 | Length Required | `Content-Length` header missing.
+| 412 | Precondition Failed | `If-Match` / `If-Unmodified-Since` condition failed.
+| 413 | Content Too Large | Request body exceeds size limit.
+| 414 | URI Too Long | URL exceeds server limit.
+| 415 | Unsupported Media Type | `Content-Type` not supported by this endpoint.
+| 416 | Range Not Satisfiable | `Range` header out of bounds.
+| 417 | Expectation Failed | `Expect: 100-continue` cannot be satisfied.
+| 422 | Unprocessable Content | Valid JSON but semantically invalid (bean validation failure).
+| 423 | Locked | Resource is locked (WebDAV).
+| 424 | Failed Dependency | A dependency failed (WebDAV).
+| 425 | Too Early | Replay attack risk in early TLS data.
+| 426 | Upgrade Required | Server requires protocol upgrade.
+| 428 | Precondition Required | Client must include `If-Match` for this mutation.
+| 429 | Too Many Requests | Rate limit exceeded. `Retry-After` header indicates wait time.
+| 431 | Request Header Fields Too Large | Headers exceed server limit.
+| 451 | Unavailable For Legal Reasons | Geoblocking or takedown notice.
+|===
+
+=== 5xx Server Errors
+
+[cols="1,2,3", options="header"]
+|===
+| Code | Name | When to use
+
+| 500 | Internal Server Error | Unexpected exception. Generic server error.
+| 501 | Not Implemented | Method is understood but not yet implemented.
+| 502 | Bad Gateway | Upstream server returned an invalid response.
+| 503 | Service Unavailable | Server overloaded or in maintenance. `Retry-After` recommended.
+| 504 | Gateway Timeout | Upstream server did not respond in time.
+| 505 | HTTP Version Not Supported | Server does not support the HTTP version used.
+| 507 | Insufficient Storage | Server cannot store the representation (WebDAV).
+| 511 | Network Authentication Required | Client must authenticate with the network (captive portal).
+|===
+
+== Response Headers
+
+=== Content Headers
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `Content-Type` | `application/json; charset=utf-8` | Media type of the response body. Always set when a body is present.
+| `Content-Length` | `1234` | Exact byte count. Absent when using `Transfer-Encoding: chunked`.
+| `Content-Encoding` | `gzip`, `br`, `deflate` | Compression applied to the body. Client must decompress.
+| `Content-Language` | `en-US` | Natural language of the content.
+| `Content-Location` | `/v1/users/42` | Canonical URL for the returned resource.
+| `Content-Disposition` | `attachment; filename="report.pdf"` | Browser download hint. `inline` for in-browser display.
+| `Content-Range` | `bytes 0-1023/2048` | Partial content range and total size (206 response).
+|===
+
+=== Caching Headers
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `Cache-Control` | `max-age=3600, public` | Directives controlling cache lifetime and visibility.
+| `Cache-Control` | `no-store` | Never cache this response (sensitive data).
+| `Cache-Control` | `no-cache` | Cache but revalidate before use.
+| `Cache-Control` | `private` | Cache only in the browser; not in shared caches.
+| `Cache-Control` | `s-maxage=600` | Shared-cache (CDN) TTL, overrides `max-age`.
+| `Cache-Control` | `stale-while-revalidate=60` | Serve stale while fetching fresh in background.
+| `Cache-Control` | `immutable` | Resource will never change; skip revalidation for `max-age`.
+| `ETag` | `"abc123"` | Opaque version identifier. Strong (`"abc"`) or weak (`W/"abc"`).
+| `Last-Modified` | `Wed, 21 Oct 2020 07:28:00 GMT` | Last modification timestamp.
+| `Expires` | `Thu, 01 Jan 2026 00:00:00 GMT` | Absolute expiry time. Superseded by `Cache-Control`.
+| `Vary` | `Accept, Accept-Encoding` | Lists headers that affect the response; caches key on them.
+| `Surrogate-Control` | `max-age=3600` | CDN-specific cache control. Stripped before sending to client.
+| `CDN-Cache-Control` | `max-age=86400` | Fastly/Cloudflare variant of `Surrogate-Control`.
+|===
+
+=== Authentication and Session Headers
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `WWW-Authenticate` | `Bearer realm="api", error="invalid_token"` | Required in 401 responses. Tells client how to authenticate.
+| `Set-Cookie` | `session=abc; HttpOnly; Secure; SameSite=Strict` | Creates or updates a cookie.
+| `Set-Cookie` attributes | `Expires=...`, `Max-Age=3600`, `Domain=`, `Path=/`, `SameSite=Lax\|Strict\|None`, `Secure`, `HttpOnly` | Fine-grained cookie security controls.
+| `Authorization-Info` | `nextnonce="xyz"` | Follow-up auth info for Digest schemes.
+| `Authentication-Info` | `qop=auth, nextnonce="xyz"` | Digest scheme additional auth info.
+|===
+
+== Cookies
+
+Cookies are name=value pairs set by the server (`Set-Cookie`) and echoed back by the client
+(`Cookie`) on every matching request.
+They are the only HTTP mechanism where the _server_ establishes ambient state that the client
+automatically carries forward — without the client explicitly managing it.
+
+=== Cookie Uses Beyond Authentication
+
+While cookies are most associated with session tokens, they are a general-purpose ambient
+parameter transport:
+
+[cols="1,2,3", options="header"]
+|===
+| Use | Example | Notes
+
+| Session identity | `session=abc123` | Server-side session store; stateful.
+| Auth token | `__Secure-token=eyJh...` | JWT stored client-side; stateless on the server.
+| User preferences | `theme=dark; lang=en` | Client settings that persist across visits.
+| Tracking / analytics | `_ga=GA1.2.abc` | Third-party analytics ID. Subject to privacy law.
+| Feature flags | `beta=true` | Per-user rollout without URL or header changes.
+| A/B test cohort | `cohort=B` | Sticky assignment to a test group.
+| CSRF token | `csrf=xyz` | Double-submit pattern: also sent as a header or form field.
+| Rate-limit identity | `client_id=abc` | Identify anonymous clients without auth.
+| Geo / locality | `region=eu-west` | Route client to nearest data centre.
+|===
+
+=== Set-Cookie Attributes
+
+[cols="1,2,3", options="header"]
+|===
+| Attribute | Example | Semantics
+
+| `Expires` | `Expires=Thu, 01 Jan 2026 00:00:00 GMT` | Absolute expiry. Makes cookie persistent (survives browser close).
+| `Max-Age` | `Max-Age=3600` | Relative expiry in seconds. Takes precedence over `Expires`.
+| `Domain` | `Domain=example.com` | Cookie sent to this domain and all subdomains. Omit to restrict to exact host.
+| `Path` | `Path=/api` | Cookie sent only for URLs under this path.
+| `Secure` | `Secure` | Cookie sent only over HTTPS. Required for `__Secure-` prefix.
+| `HttpOnly` | `HttpOnly` | JavaScript cannot access `document.cookie`. Mitigates XSS theft.
+| `SameSite=Strict` | `SameSite=Strict` | Cookie never sent on cross-site requests (strongest).
+| `SameSite=Lax` | `SameSite=Lax` | Sent on top-level navigations (link clicks) but not sub-requests. Browser default.
+| `SameSite=None` | `SameSite=None; Secure` | Sent on all cross-site requests. `Secure` attribute mandatory.
+| `Partitioned` | `Partitioned` | CHIPS: cookie jar is partitioned per top-level site (see below).
+|===
+
+=== SameSite and Cross-Site Cookies
+
+`SameSite` controls whether a cookie is sent on cross-origin requests, which is the primary
+CSRF defence mechanism built into the browser.
+
+[cols="1,2,2", options="header"]
+|===
+| SameSite value | Sent on cross-site? | Typical use
+
+| `Strict` | Never | Maximum protection. Breaks any cross-site link that must carry auth.
+| `Lax` | Top-level navigations only | Good default. GET links work; hidden form POSTs and sub-requests blocked.
+| `None; Secure` | Always | Required for third-party embeds, OAuth redirects, payment iframes.
+|===
+
+NOTE: `SameSite=None` requires `Secure`. Browsers reject `SameSite=None` on HTTP.
+For cross-site cookies served from APIs consumed by browser clients (e.g. embedded widgets,
+OAuth callbacks), this means TLS is not optional.
+
+=== Cookie Name Prefixes
+
+Browser-enforced security constraints based on the cookie name:
+
+[cols="1,2,3", options="header"]
+|===
+| Prefix | Required attributes | Effect
+
+| `__Secure-` | `Secure` | Cookie must be set over HTTPS. Prevents HTTP downgrade attacks.
+| `__Host-` | `Secure`, `Path=/`, no `Domain` | Cookie is bound to the exact host; no subdomain sharing. Strongest binding.
+|===
+
+Example: `Set-Cookie: __Host-token=eyJh...; Secure; Path=/; HttpOnly; SameSite=Lax`
+
+=== First-Party vs Third-Party Cookies
+
+[cols="1,2,3", options="header"]
+|===
+| Kind | Definition | Status
+
+| First-party | Cookie domain matches the top-level site in the browser address bar | Supported everywhere. `SameSite=Lax` is the safe default.
+| Third-party | Cookie domain differs from the top-level site (set by an embedded resource) | Blocked by default in Safari (ITP), Firefox (ETP), and Chrome (Privacy Sandbox). Requires `SameSite=None; Secure`.
+| Partitioned (CHIPS) | Third-party cookie whose jar is keyed by top-level site | Chrome's replacement for third-party cookies. `Partitioned` attribute + `__Host-` prefix recommended.
+|===
+
+Third-party cookie blocking affects:
+
+* Embedded analytics and advertising (traditional tracking)
+* Cross-site SSO where the IdP is on a different domain
+* Embedded widgets that rely on existing user sessions
+
+Alternatives when third-party cookies are unavailable:
+
+* **Storage Access API** — iframe requests explicit user permission to access first-party cookies.
+* **Federated Credential Management (FedCM)** — browser-mediated identity federation without cookies.
+* **Token relay via redirect** — OAuth Authorization Code flow with redirect to carry tokens.
+* **Partitioned cookies (CHIPS)** — limited cross-site state tied to the embedding site.
+
+=== Cookie as a Parameter Transport
+
+Unlike query parameters or headers, cookies are:
+
+* Automatically sent by the browser on every matching request (no client code needed).
+* Scoped by `Domain` + `Path` + `SameSite`, not by individual endpoint.
+* Opaque to JavaScript when `HttpOnly` is set.
+* Persistent across browser sessions when `Max-Age` or `Expires` is set.
+
+This makes cookies the natural choice for _ambient session values_ — parameters whose scope
+is the session, not the individual call.
+In non-browser clients (CLI tools, server-side code), cookies are just another `Cookie:` request
+header and can be managed manually or via a cookie jar.
+
+=== Rate Limiting Headers
+
+No single standard; common conventions:
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `X-RateLimit-Limit` | `1000` | Requests allowed per window.
+| `X-RateLimit-Remaining` | `247` | Requests remaining in current window.
+| `X-RateLimit-Reset` | `1699999999` | Unix timestamp when the window resets.
+| `X-RateLimit-Policy` | `1000;w=3600` | IETF draft: `limit;window=seconds` format.
+| `Retry-After` | `120` | Seconds to wait before retrying (used in 429 and 503 responses).
+|===
+
+=== Pagination Headers
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `Link` | `<https://api.example.com/items?page=2>; rel="next"` | RFC 8288 link relations. `next`, `prev`, `first`, `last`.
+| `X-Total-Count` | `1523` | Total items across all pages. Not standardized.
+| `X-Page` | `3` | Current page number.
+| `X-Per-Page` | `50` | Page size.
+|===
+
+=== CORS Response Headers
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `Access-Control-Allow-Origin` | `https://app.example.com` | Which origins may read the response.
+| `Access-Control-Allow-Methods` | `GET, POST, DELETE` | Allowed methods in cross-origin requests.
+| `Access-Control-Allow-Headers` | `Authorization, Content-Type` | Allowed custom headers.
+| `Access-Control-Allow-Credentials` | `true` | Whether cookies/auth may be sent with cross-origin request.
+| `Access-Control-Expose-Headers` | `X-Total-Count, Link` | Response headers the browser JS may read.
+| `Access-Control-Max-Age` | `3600` | How long to cache the preflight result (seconds).
+|===
+
+=== Routing, Tracing and Operational Headers
+
+[cols="1,2,3", options="header"]
+|===
+| Header | Example value | Notes
+
+| `X-Request-Id` | `550e8400-e29b-41d4-a716-446655440000` | Echoed from request or generated by server.
+| `Traceparent` | `00-0af7651...` | W3C Trace Context. Injected if tracing is enabled.
+| `Location` | `/v1/users/42` | URL of the newly created resource (201) or redirect target (3xx).
+| `Allow` | `GET, POST, HEAD` | Lists permitted HTTP methods on this URL (405 response).
+| `Retry-After` | `120` | Seconds to wait; used in 429 and 503 responses.
+| `Server` | `nginx/1.27.0` | Server software. Suppress or mask in production (security).
+| `Date` | `Tue, 15 Nov 2024 08:12:31 GMT` | Response timestamp. Required by HTTP/1.1.
+| `Age` | `45` | Seconds since the response was cached by an intermediary.
+| `Via` | `1.1 proxy.example.com` | Intermediary hop information.
+| `Strict-Transport-Security` | `max-age=63072000; includeSubDomains` | HSTS: browser must use HTTPS.
+| `X-Content-Type-Options` | `nosniff` | Prevent MIME-type sniffing.
+| `X-Frame-Options` | `DENY` | Prevent framing (clickjacking).
+| `Content-Security-Policy` | `default-src 'self'` | Restrict resource loading in browser contexts.
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | Controls `Referer` header in browser requests.
+|===
+
+== Streaming
+
+=== Chunked Transfer Encoding
+
+Large response bodies delivered in sequential chunks without a known total size.
+Each chunk is prefixed with its byte count in hexadecimal.
+
+[horizontal]
+Response header::: `Transfer-Encoding: chunked`
+Use case::: Database result sets, large file downloads, progressive rendering.
+
+=== Server-Sent Events (SSE)
+
+A server-to-client one-way event stream over a persistent HTTP connection.
+
+[horizontal]
+Content-Type::: `text/event-stream`
+Frame format::: `data: <payload>\n\n` (double newline terminates each event)
+Optional fields::: `id:` (event ID for reconnect), `event:` (named event type), `retry:` (reconnect interval ms)
+Client reconnect::: Automatic; `Last-Event-ID` header resumes from last received event ID.
+Use case::: Live updates, AI token streaming, job progress.
+
+=== HTTP/2 and HTTP/3 Server Push
+
+Server proactively sends resources the client will need.
+Largely replaced by HTTP `103 Early Hints` + `Link: ... rel="preload"`.
+
+=== WebSocket Upgrade
+
+Full-duplex bidirectional stream. Starts as HTTP, upgrades on `101 Switching Protocols`.
+
+[horizontal]
+Request headers::: `Upgrade: websocket`, `Connection: Upgrade`, `Sec-WebSocket-Key: <base64>`
+Response headers::: `101 Switching Protocols`, `Sec-WebSocket-Accept: <hash>`
+Not REST::: WebSocket is a separate protocol; CORS and HTTP status codes do not apply after upgrade.
+
+=== HTTP Range Requests (Partial Content)
+
+Resumable downloads and byte-range reads.
+
+[horizontal]
+Request header::: `Range: bytes=1024-2047`
+Response code::: `206 Partial Content`
+Response header::: `Content-Range: bytes 1024-2047/10240`, `Accept-Ranges: bytes`
+
+== Error Response Body Formats
+
+=== RFC 9457 Problem Details (Recommended)
+
+[source,json]
+----
+{
+  "type": "https://errors.example.com/validation-error",
+  "title": "Validation Error",
+  "status": 422,
+  "detail": "The 'year' field must be between 2000 and 2100.",
+  "instance": "/requests/abc123",
+  "errors": [
+    { "field": "year", "message": "Must be >= 2000" }
+  ]
+}
+----
+
+[horizontal]
+Content-Type::: `application/problem+json`
+Standard fields::: `type` (URI), `title` (human), `status` (HTTP code), `detail` (specific message), `instance` (request URI)
+Extension fields::: Any additional application-specific fields are allowed.
+
+=== Simple JSON Error Object (Common in Practice)
+
+[source,json]
+----
+{ "code": "NOT_FOUND", "message": "User 42 not found." }
+----
+
+=== Error Array (Validation)
+
+[source,json]
+----
+{
+  "errors": [
+    { "field": "email", "code": "INVALID_FORMAT", "message": "Not a valid email address." },
+    { "field": "age",   "code": "OUT_OF_RANGE",   "message": "Must be between 18 and 120." }
+  ]
+}
+----
+
+== Authentication Models
+
+Bearer / JWT::
+`Authorization: Bearer <token>`. Token is a JWT signed by an auth server.
+The resource server validates signature and claims (`iss`, `aud`, `exp`, `sub`, `roles`).
+No database lookup; stateless.
+
+HTTP Basic::
+`Authorization: Basic base64(user:password)`. Only over TLS. Avoid for APIs;
+credentials sent on every request.
+
+API Key::
+Custom header (`X-Api-Key`) or query parameter (`?api_key=`). Simple but coarse-grained.
+Rotate regularly. Never log.
+
+OAuth 2.0 / 2.1::
++
+--
+Delegated authorization. Key flows:
+
+* **Authorization Code + PKCE** — User-facing browser redirect. Required for public clients.
+* **Client Credentials** — Service-to-service. No user involved.
+* **Device Code** — Headless devices or CLIs with no browser.
+* **Token introspection** — `POST /introspect` to validate opaque tokens.
+* **Token refresh** — `POST /token` with `grant_type=refresh_token`.
+--
+
+mTLS (Mutual TLS)::
+Client presents a certificate during the TLS handshake.
+Server validates it against a trust store.
+Common in internal service meshes (zero-trust). No `Authorization` header needed.
+
+Session Cookie::
+`Set-Cookie: session=<id>` after login.
+Server validates session in a store on each request.
+Suitable for browser apps; avoid for stateless REST APIs.
+Use `HttpOnly; Secure; SameSite=Lax` at minimum.
+See the <<_cookies>> section for the full cookie model.
+
+Cookie-based JWT::
+`Set-Cookie: __Host-token=eyJh...; Secure; Path=/; HttpOnly; SameSite=Lax`
+Like Bearer JWT but stored in an `HttpOnly` cookie instead of `localStorage`.
+Mitigates XSS theft at the cost of requiring CSRF protection.
+Preferred over `localStorage` for browser-facing APIs.
+
+HMAC Signature::
+Client signs the request (method + path + timestamp + body hash) with a shared secret.
+Server recomputes and compares.
+Used by AWS (Signature V4), Stripe webhook validation.
+
+== Versioning Strategies
+
+[cols="1,2,3", options="header"]
+|===
+| Strategy | Example | Tradeoffs
+
+| URL path | `/v2/users` | Most visible; easy to route; forces full URL changes.
+| Query parameter | `?version=2024-01-01` | Flexible; easy to test; can be cached badly.
+| Custom header | `X-Api-Version: 2024-01-01` | Clean URL; not visible in browser address bar.
+| `Accept` header | `Accept: application/vnd.example.v2+json` | Purist REST; harder to use in browsers.
+| Subdomain | `v2.api.example.com` | Maximum isolation; DNS complexity.
+| Date-based | `Stripe-Version: 2024-10-28` | Fine-grained; each date is a frozen snapshot.
+|===
+
+== Asynchronous Patterns
+
+=== Long-Running Operations (202 + Polling)
+
+. Client sends `POST /reports` → server returns `202 Accepted`.
+. Response includes `Location: /jobs/abc123` and optionally `Retry-After: 10`.
+. Client polls `GET /jobs/abc123` until status is `completed` or `failed`.
+. Completed job includes `result` URL or embedded result.
+
+=== Webhooks / Callbacks
+
+. Client registers a callback URL in the request body: `{ "callbackUrl": "https://myapp.com/hook" }`.
+. Server stores the URL and returns `202 Accepted`.
+. When the operation completes, the server `POST`s the result to the callback URL.
+. Client should validate an HMAC signature on the incoming webhook.
+
+=== Server-Sent Events (Push)
+
+. Client opens `GET /jobs/abc123/events` with `Accept: text/event-stream`.
+. Server streams progress events until done, then closes.
+
+== HATEOAS and Link Relations
+
+Hypermedia As The Engine Of Application State — responses include links to related actions.
+
+[source,json]
+----
+{
+  "id": 42,
+  "name": "Alice",
+  "_links": {
+    "self":   { "href": "/users/42" },
+    "reports": { "href": "/users/42/reports" },
+    "delete": { "href": "/users/42", "method": "DELETE" }
+  }
+}
+----
+
+Standards: `Link` header (RFC 8288), HAL (`application/hal+json`), JSON-LD, Siren, Collection+JSON.
+
+== OpenAPI Specification
+
+Machine-readable contract for the entire API.
+
+[horizontal]
+Top-level sections::: `openapi` (version), `info`, `servers`, `paths`, `components`, `security`, `tags`, `externalDocs`
+Path item::: One or more HTTP method operations (`get`, `post`, `put`, etc.)
+Operation object::: `operationId`, `summary`, `description`, `parameters`, `requestBody`, `responses`, `security`, `tags`, `callbacks`, `deprecated`
+Parameter object::: `name`, `in` (path/query/header/cookie), `required`, `schema`, `description`, `examples`
+Schema::: JSON Schema (2020-12 in OpenAPI 3.1) for all types
+Security schemes::: `http` (bearer/basic), `apiKey`, `oauth2`, `openIdConnect`
+Callbacks::: `{expression}: PathItem` — webhooks triggered by an operation
+Links::: Describe runtime relationships between operations (HATEOAS at spec level)

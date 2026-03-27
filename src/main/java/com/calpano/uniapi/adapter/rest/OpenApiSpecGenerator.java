@@ -3,13 +3,12 @@ package com.calpano.uniapi.adapter.rest;
 import com.calpano.uniapi.model.auth.ApiKeyAuth;
 import com.calpano.uniapi.model.auth.AuthScheme;
 import com.calpano.uniapi.model.auth.BearerAuth;
-import com.calpano.uniapi.model.auth.OAuthScheme;
+import com.calpano.uniapi.model.auth.OAuthAuth;
+import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
 import com.calpano.uniapi.model.core.OperationGroup;
-import com.calpano.uniapi.model.core.UniApiDefinition;
 import com.calpano.uniapi.model.param.ArrayType;
-import com.calpano.uniapi.model.param.ArgumentType;
-import com.calpano.uniapi.model.param.BlobType;
+import com.calpano.uniapi.model.param.BinaryType;
 import com.calpano.uniapi.model.param.BooleanType;
 import com.calpano.uniapi.model.param.Flag;
 import com.calpano.uniapi.model.param.IntegerType;
@@ -18,11 +17,10 @@ import com.calpano.uniapi.model.param.NumberType;
 import com.calpano.uniapi.model.param.ObjectType;
 import com.calpano.uniapi.model.param.Parameter;
 import com.calpano.uniapi.model.param.ParameterSource;
-import com.calpano.uniapi.model.param.Positional;
+import com.calpano.uniapi.model.param.ParameterType;
+import com.calpano.uniapi.model.param.PositionalParam;
 import com.calpano.uniapi.model.param.SecretType;
-import com.calpano.uniapi.model.param.Single;
-import com.calpano.uniapi.model.param.StreamIn;
-import com.calpano.uniapi.model.param.StreamOut;
+import com.calpano.uniapi.model.param.SingleParam;
 import com.calpano.uniapi.model.param.StringType;
 
 import java.util.ArrayList;
@@ -32,7 +30,7 @@ import java.util.Map;
 
 /**
  * Generates an OpenAPI 3.0.3 spec (as a {@code Map} ready for JSON/YAML serialisation)
- * from a {@link UniApiDefinition}.
+ * from an {@link ApiDefinition}.
  *
  * <p>Mapping rules:
  * <ul>
@@ -40,12 +38,12 @@ import java.util.Map;
  *   <li>Every parameter → a property in the JSON request body</li>
  *   <li>{@link ParameterSource#AUTH} params → additionally documented via
  *       {@code x-auth-param: true}</li>
- *   <li>Security schemes derived from the definition's {@code defaultAuth}</li>
+ *   <li>Security schemes derived from the first entry in the definition's {@code auth()} list</li>
  * </ul>
  */
 public class OpenApiSpecGenerator {
 
-    public Map<String, Object> generate(UniApiDefinition def, String serverUrl) {
+    public Map<String, Object> generate(ApiDefinition def, String serverUrl) {
         Map<String, Object> spec = new LinkedHashMap<>();
         spec.put("openapi", "3.0.3");
         spec.put("info", Map.of("title", def.name(), "version", def.version()));
@@ -54,8 +52,9 @@ public class OpenApiSpecGenerator {
             spec.put("servers", List.of(Map.of("url", serverUrl)));
         }
 
-        // ── security schemes ──────────────────────────────────────────────────
-        Map<String, Object> securitySchemes = buildSecuritySchemes(def.defaultAuth());
+        // ── security schemes (first auth scheme from the list) ────────────────
+        AuthScheme primaryAuth = def.auth().isEmpty() ? null : def.auth().get(0);
+        Map<String, Object> securitySchemes = buildSecuritySchemes(primaryAuth);
         if (!securitySchemes.isEmpty()) {
             spec.put("components", Map.of("securitySchemes", securitySchemes));
             spec.put("security", List.of(Map.of(securitySchemes.keySet().iterator().next(), List.of())));
@@ -89,16 +88,15 @@ public class OpenApiSpecGenerator {
     private Map<String, Object> buildOperation(Operation op) {
         Map<String, Object> opObj = new LinkedHashMap<>();
         opObj.put("operationId", op.name());
-        op.description().ifPresent(d -> opObj.put("summary", d));
+        if (op.description() != null) opObj.put("summary", op.description());
 
-        // All parameters go into a flat JSON request body object.
         Map<String, Object> properties = new LinkedHashMap<>();
         List<String> required = new ArrayList<>();
 
-        for (Parameter p : op.parameters()) {
+        for (Parameter p : op.params()) {
             Map<String, Object> propSchema = paramToSchema(p);
             if (p.source() == ParameterSource.AUTH) propSchema.put("x-auth-param", true);
-            p.description().ifPresent(d -> propSchema.put("description", d));
+            if (p.description() != null) propSchema.put("description", p.description());
             properties.put(p.name(), propSchema);
             if (!p.allowNull()) required.add(p.name());
         }
@@ -114,14 +112,11 @@ public class OpenApiSpecGenerator {
                             "application/json", Map.of("schema", bodySchema))));
         }
 
-        // ── responses ─────────────────────────────────────────────────────────
         Map<String, Object> responses = new LinkedHashMap<>();
         responses.put("200", Map.of("description", "Success"));
-
         for (var error : op.errors()) {
-            int status = error.httpStatus().orElse(500);
-            responses.put(String.valueOf(status),
-                    Map.of("description", error.message()));
+            int status = error.resolvedHttpStatus();
+            responses.put(String.valueOf(status), Map.of("description", error.message()));
         }
         opObj.put("responses", responses);
 
@@ -132,26 +127,23 @@ public class OpenApiSpecGenerator {
 
     private Map<String, Object> paramToSchema(Parameter p) {
         return switch (p) {
-            case Flag ignored      -> new LinkedHashMap<>(Map.of("type", "boolean"));
-            case Single s          -> argTypeToSchema(s.type());
-            case ListParam ignored -> new LinkedHashMap<>(Map.of("type", "array", "items", Map.of("type", "string")));
-            case Positional pos    -> argTypeToSchema(pos.type());
+            case Flag ignored        -> new LinkedHashMap<>(Map.of("type", "boolean"));
+            case SingleParam s       -> typeToSchema(s.type());
+            case ListParam ignored   -> new LinkedHashMap<>(Map.of("type", "array", "items", Map.of("type", "string")));
+            case PositionalParam pos -> typeToSchema(pos.type());
         };
     }
 
-    private Map<String, Object> argTypeToSchema(ArgumentType t) {
-        // Sub-types must come before their parent types in pattern switches.
+    private Map<String, Object> typeToSchema(ParameterType t) {
         return switch (t) {
-            case SecretType ignored  -> new LinkedHashMap<>(Map.of("type", "string", "format", "password"));
-            case IntegerType ignored -> new LinkedHashMap<>(Map.of("type", "integer"));
-            case StringType ignored  -> new LinkedHashMap<>(Map.of("type", "string"));
-            case NumberType ignored  -> new LinkedHashMap<>(Map.of("type", "number"));
-            case BooleanType ignored -> new LinkedHashMap<>(Map.of("type", "boolean"));
-            case ArrayType ignored   -> new LinkedHashMap<>(Map.of("type", "array", "items", Map.of("type", "string")));
-            case ObjectType ignored  -> new LinkedHashMap<>(Map.of("type", "object"));
-            case BlobType ignored    -> new LinkedHashMap<>(Map.of("type", "string", "format", "binary"));
-            case StreamIn ignored    -> new LinkedHashMap<>(Map.of("type", "string", "format", "binary"));
-            case StreamOut ignored   -> new LinkedHashMap<>(Map.of("type", "string", "format", "binary"));
+            case SecretType ignored   -> new LinkedHashMap<>(Map.of("type", "string", "format", "password"));
+            case IntegerType ignored  -> new LinkedHashMap<>(Map.of("type", "integer"));
+            case StringType ignored   -> new LinkedHashMap<>(Map.of("type", "string"));
+            case NumberType ignored   -> new LinkedHashMap<>(Map.of("type", "number"));
+            case BooleanType ignored  -> new LinkedHashMap<>(Map.of("type", "boolean"));
+            case ArrayType ignored    -> new LinkedHashMap<>(Map.of("type", "array", "items", Map.of("type", "string")));
+            case ObjectType ignored   -> new LinkedHashMap<>(Map.of("type", "object"));
+            case BinaryType ignored   -> new LinkedHashMap<>(Map.of("type", "string", "format", "binary"));
         };
     }
 
@@ -160,17 +152,20 @@ public class OpenApiSpecGenerator {
     private Map<String, Object> buildSecuritySchemes(AuthScheme auth) {
         if (auth == null) return Map.of();
         return switch (auth) {
-            case BearerAuth b -> Map.of("bearerAuth",
+            case BearerAuth ignored -> Map.of("bearerAuth",
                     map("type", "http", "scheme", "bearer", "bearerFormat", "JWT"));
             case ApiKeyAuth k -> {
-                String in   = k.headerName().isPresent() ? "header" : "query";
-                String name = k.headerName().orElseGet(() -> k.queryParam().orElse("api_key"));
+                String in   = k.queryParamName() != null ? "query" : "header";
+                String name = k.queryParamName() != null ? k.queryParamName() : k.headerName();
                 yield Map.of("apiKeyAuth", map("type", "apiKey", "in", in, "name", name));
             }
-            case OAuthScheme o -> Map.of("oauth2",
-                    Map.of("type", "oauth2",
-                            "flows", Map.of("clientCredentials",
-                                    Map.of("tokenUrl", o.tokenUrl(), "scopes", Map.of()))));
+            case OAuthAuth o -> {
+                String tokenUrl = o.flows().isEmpty() ? "" : o.flows().get(0).tokenUrl();
+                yield Map.of("oauth2",
+                        Map.of("type", "oauth2",
+                                "flows", Map.of("clientCredentials",
+                                        Map.of("tokenUrl", tokenUrl, "scopes", Map.of()))));
+            }
             default -> Map.of();
         };
     }

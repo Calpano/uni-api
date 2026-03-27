@@ -1,0 +1,1026 @@
+= Unified API Model
+:toc: left
+:toc-title: Contents
+:toclevels: 3
+:sectnums:
+:icons: font
+:source-highlighter: highlight.js
+
+The Unified API Model is a single type system that can represent any API capable of being
+exposed simultaneously as a REST service, a CLI tool, and an MCP server — from one definition.
+
+It is not a wire format. It is an abstract model from which REST (HTTP), CLI (subprocess),
+and MCP (JSON-RPC 2.0) representations are derived mechanically by transport adapters.
+
+== Design Principles
+
+Name-based operation identity::
+Operations are identified by a stable `name` string.
+REST derives the `operationId`, URL path, and HTTP method from it.
+CLI derives the command/subcommand path.
+MCP uses it as the tool name directly.
+
+Binding hints, not wire details::
+Parameters carry an optional `ParameterBinding` hint (`BODY`, `QUERY`, `PATH`, `HEADER`,
+`COOKIE_ENV_VAR`). The REST adapter uses this for routing.
+CLI and MCP adapters treat all parameters as named inputs regardless of binding.
+
+Three-level error resolution::
+`OperationError` carries optional `httpStatus` and `exitCode`.
+If absent, they are derived from `ErrorCategory`.
+If that is also absent, safe transport fallbacks apply.
+One error definition serves all three transports.
+
+Type safety at all boundaries::
+Every parameter has a `ParameterType` that constrains its value.
+Each type maps to a JSON Schema type (REST/MCP), a CLI option type, and a Java type.
+
+Auth is transport-aware::
+The `AuthScheme` interface hierarchy covers all auth patterns across the three models.
+Each adapter uses only the schemes it supports.
+Per-operation auth overrides the API-level default.
+
+Transport extensions are first-class::
+REST-specific (HTTP method, Callback), MCP-specific (Resource, Prompt, Sampling),
+and CLI-specific (interactive prompts, aliases) concepts are optional first-class fields,
+not workarounds added later.
+
+== Core API Structure
+
+=== Diagram: Core Structure
+
+.Unified Core Structure
+[plantuml]
+....
+skinparam useBetaStyle true
+hide empty members
+hide circles
+
+<style>
+  classDiagram {
+    class {
+      .core   { BackgroundColor #4472c4; BorderColor #2f528f; FontColor white }
+      .error  { BackgroundColor #c00000; BorderColor #7b0000; FontColor white }
+      .result { BackgroundColor #70ad47; BorderColor #538135; FontColor white }
+      .rest   { BackgroundColor #ed7d31; BorderColor #a0522d; FontColor white }
+    }
+  }
+</style>
+hide <<core>> stereotype
+hide <<error>> stereotype
+hide <<result>> stereotype
+hide <<rest>> stereotype
+
+interface ApiDefinition <<core>> {
+  name: String
+  version: String
+  description: Optional<String>
+  operations: List<Operation>
+  groups: List<OperationGroup>
+  auth: List<AuthScheme>
+  resources: List<Resource>
+  prompts: List<Prompt>
+}
+
+interface OperationGroup <<core>> {
+  name: String
+  description: Optional<String>
+  operations: List<Operation>
+  nested: List<OperationGroup>
+}
+
+interface Operation <<core>> {
+  name: String
+  description: Optional<String>
+  params: List<Parameter>
+  result: Optional<OperationResult>
+  errors: List<OperationError>
+  auth: Optional<AuthScheme>
+  httpMethod: Optional<HttpMethod>
+  callbacks: List<Callback>
+}
+
+interface OperationResult <<result>> {
+  type: ParameterType
+  contentType: Optional<String>
+  acceptableContentTypes: List<String>
+  streaming: boolean
+}
+
+interface OperationError <<error>> {
+  code: String
+  message: String
+  httpStatus: Optional<Integer>
+  exitCode: Optional<Integer>
+  category: Optional<ErrorCategory>
+  ..
+  resolvedHttpStatus(): int
+  resolvedExitCode(): int
+}
+
+interface Callback <<rest>> {
+  name: String
+  description: Optional<String>
+  urlExpression: String
+  payload: Operation
+}
+
+interface AuthScheme <<core>>
+interface Resource <<core>>
+interface Prompt <<core>>
+
+ApiDefinition "1" *-- "0..*" OperationGroup : groups
+ApiDefinition "1" *-- "0..*" Operation : operations
+ApiDefinition "1" o-- "0..*" AuthScheme : auth
+ApiDefinition "1" *-- "0..*" Resource : resources
+ApiDefinition "1" *-- "0..*" Prompt : prompts
+
+OperationGroup "1" *-- "0..*" Operation : operations
+OperationGroup "1" *-- "0..*" OperationGroup : nested
+
+Operation "1" *-- "0..1" OperationResult : result
+Operation "1" *-- "0..*" OperationError : errors
+Operation "1" *-- "0..*" Callback : callbacks
+Operation "1" o-- "0..1" AuthScheme : auth
+
+note right of OperationError
+  resolvedHttpStatus():
+    httpStatus ?: category.defaultHttpStatus ?: 500
+  resolvedExitCode():
+    exitCode ?: category.defaultExitCode ?: 1
+end note
+
+package Legend {
+  class legend_core as "Core"<<core>>
+  class legend_error as "Error"<<error>>
+  class legend_result as "Result / Output"<<result>>
+  class legend_rest as "REST-native"<<rest>>
+}
+....
+
+=== ApiDefinition
+
+The top-level container for the entire API.
+
+[cols="1,3", options="header"]
+|===
+| Field | Description
+
+| `name` | Machine-readable API identifier. Becomes the OpenAPI `info.title`, the CLI program name, and the MCP `serverInfo.name`.
+| `version` | SemVer or date string. OpenAPI `info.version`, CLI `--version` output, MCP `serverInfo.version`.
+| `description` | Human-readable summary. Shown in OpenAPI UI, `--help` preamble, and MCP client listings.
+| `operations` | Top-level operations not inside any group.
+| `groups` | Logical groupings of operations (nested).
+| `auth` | Default auth schemes for all operations; overridden per-operation.
+| `resources` | Read-only addressable data sources (MCP native; maps to GET endpoints in REST).
+| `prompts` | Named LLM prompt templates (MCP native; no REST/CLI equivalent).
+|===
+
+.Transport mapping
+[cols="1,3", options="header"]
+|===
+| Transport | Mapping
+
+| REST | `name` → `info.title`; `version` → `info.version`; `auth` → global `security` + `components/securitySchemes`; `resources` → `GET /resources/{uri}` endpoints; `prompts` → `GET /prompts/{name}` endpoints
+| CLI | `name` → executable name (argv[0]); `version` → `--version` output; `auth` → default credential env var; `groups` → subcommand hierarchy; `resources` → `list`/`get` subcommands; `prompts` → no equivalent
+| MCP | `name` → `serverInfo.name`; `version` → `serverInfo.version`; `auth` → OAuth 2.1 Bearer (HTTP) or process env (stdio); `resources` → `resources/list` + `resources/read`; `prompts` → `prompts/list` + `prompts/get`
+|===
+
+=== OperationGroup
+
+A named, nestable container that groups related operations.
+Groups may contain other groups (unlimited depth; two or three levels recommended).
+
+[cols="1,3", options="header"]
+|===
+| Field | Description
+
+| `name` | Group identifier. Used as path prefix (REST), subcommand name (CLI), or tool name prefix (MCP).
+| `description` | Shown in OpenAPI tag description, `--help` for the subcommand, and MCP tool list.
+| `operations` | Operations directly in this group.
+| `nested` | Child groups (sub-subcommands, nested namespaces).
+|===
+
+.Transport mapping
+[cols="1,3", options="header"]
+|===
+| Transport | Mapping
+
+| REST | `name` → OpenAPI tag; optional URL path prefix `/name/…`
+| CLI | `name` → subcommand (`mycli name <subcommand>`)
+| MCP | `name` → tool name prefix (`name_operation`)
+|===
+
+=== Operation
+
+A single callable unit of the API — a function with typed inputs and a typed output.
+
+[cols="1,3", options="header"]
+|===
+| Field | Description
+
+| `name` | Stable identifier. Used to derive routing in all transports.
+| `description` | Explains what the operation does and *when to use it*. Critical for MCP LLM tool selection.
+| `params` | Input parameters (see <<parameter-model>>).
+| `result` | Optional typed output (see <<operationresult>>).
+| `errors` | Possible failure outcomes (see <<operationerror>>).
+| `auth` | Per-operation auth override; supersedes the API-level default.
+| `httpMethod` | Optional HTTP method hint. `GET` if idempotent/side-effect-free; defaults to `POST` if absent.
+| `callbacks` | Server-initiated async callbacks (REST webhooks; see <<callback>>).
+|===
+
+.Transport mapping
+[cols="1,3", options="header"]
+|===
+| Transport | Mapping
+
+| REST | `name` → `operationId`; path derived from group hierarchy + name; `httpMethod` selects the verb; `params` placed per `ParameterBinding`
+| CLI | `name` → command/subcommand name; `description` → `--help` text; `params` → flags and positional arguments
+| MCP | `name` → tool `name`; `description` → tool `description`; `params` → `inputSchema` JSON Schema; `httpMethod` and `callbacks` ignored
+|===
+
+=== OperationResult
+
+Describes what a successful operation returns.
+
+[cols="1,3", options="header"]
+|===
+| Field | Description
+
+| `type` | The value type returned (see <<type-system>>).
+| `contentType` | Default MIME type for the response (e.g. `application/json`, `text/plain`).
+| `acceptableContentTypes` | If non-empty, enables content negotiation: REST honors `Accept`, CLI generates `--format`.
+| `streaming` | `true` if the result is a stream of values rather than a single value.
+|===
+
+.Transport mapping
+[cols="1,3", options="header"]
+|===
+| Transport | Mapping
+
+| REST | `type` → response body schema; `contentType` → `Content-Type`; `acceptableContentTypes` → multiple `content` entries in OpenAPI responses, negotiated via `Accept` header; `streaming=true` → `Transfer-Encoding: chunked` or `text/event-stream`
+| CLI | `type` → stdout content; `acceptableContentTypes` → auto-generated `--format json\|csv\|…` flag; `streaming=true` → line-by-line NDJSON output
+| MCP | `type` → `content[].text` (or `.image` / `.resource`); `acceptableContentTypes` → ignored (always JSON/text in `content[]`); `streaming=true` → `notifications/progress` events + final result
+|===
+
+=== OperationError
+
+Describes a possible failure outcome with transport-native error codes.
+
+[cols="1,3", options="header"]
+|===
+| Field | Description
+
+| `code` | Machine-readable error identifier (e.g. `NOT_FOUND`, `INVALID_INPUT`).
+| `message` | Human-readable description.
+| `httpStatus` | Explicit HTTP status code override. If absent, derived from `category`.
+| `exitCode` | Explicit CLI exit code override. If absent, derived from `category`.
+| `category` | Semantic error category providing transport-default codes (see below).
+| `resolvedHttpStatus()` | `httpStatus ?: category.defaultHttpStatus ?: 500`
+| `resolvedExitCode()` | `exitCode ?: category.defaultExitCode ?: 1`
+|===
+
+.ErrorCategory defaults
+[cols="1,1,1", options="header"]
+|===
+| Category | Default HTTP status | Default exit code
+
+| `CLIENT_INPUT` | 400 | 2
+| `NOT_FOUND` | 404 | 1
+| `UNAUTHORIZED` | 401 | 1
+| `FORBIDDEN` | 403 | 1
+| `CONFLICT` | 409 | 1
+| `UNPROCESSABLE` | 422 | 2
+| `RATE_LIMITED` | 429 | 1
+| `SERVER_ERROR` | 500 | 1
+| `NOT_IMPLEMENTED` | 501 | 1
+| `SERVICE_UNAVAILABLE` | 503 | 1
+|===
+
+.Transport mapping
+[cols="1,3", options="header"]
+|===
+| Transport | Mapping
+
+| REST | `resolvedHttpStatus()` → HTTP response status; `code` → error body `code` field; `message` → error body `message` / RFC 9457 `detail`
+| CLI | `resolvedExitCode()` → process exit code; `message` → stderr output
+| MCP | `isError: true` in tool result; `content[].text` = `"Error [\{code}]: \{message}"`; no numeric error code (binary isError flag only)
+|===
+
+=== Callback
+
+A server-initiated async notification sent to a client-supplied URL after an operation completes.
+REST-native; no CLI or MCP equivalent.
+
+[cols="1,3", options="header"]
+|===
+| Field | Description
+
+| `name` | Identifier for this callback within the operation.
+| `description` | What event triggers this callback.
+| `urlExpression` | Runtime expression resolving to the callback URL (OpenAPI syntax, e.g. `{$request.body#/callbackUrl}`).
+| `payload` | An `Operation` describing the shape of the POST the server will send to the URL.
+|===
+
+.Transport mapping
+[cols="1,3", options="header"]
+|===
+| Transport | Mapping
+
+| REST | OpenAPI `callbacks` object on the operation; `urlExpression` evaluates at runtime against the original request
+| CLI | No equivalent; long-running CLI operations use `--wait` polling or background processes
+| MCP | No equivalent; LLM re-calls the tool with a job ID to poll for results
+|===
+
+== Parameter Model
+
+[[parameter-model]]
+=== Diagram: Parameter Hierarchy
+
+.Parameter Hierarchy
+[plantuml]
+....
+skinparam useBetaStyle true
+hide empty members
+hide circles
+
+<style>
+  classDiagram {
+    class {
+      .param    { BackgroundColor #4472c4; BorderColor #2f528f; FontColor white }
+      .kind     { BackgroundColor #5b9bd5; BorderColor #2e75b6; FontColor white }
+      .enum     { BackgroundColor #ffc000; BorderColor #c07900; FontColor black }
+    }
+  }
+</style>
+hide <<param>> stereotype
+hide <<kind>> stereotype
+hide <<enum>> stereotype
+
+interface Parameter <<param>> {
+  name: String
+  description: Optional<String>
+  required: boolean
+  source: Optional<ParameterSource>
+  binding: Optional<ParameterBinding>
+  allowNull: boolean
+}
+
+interface Flag <<kind>> extends Parameter {
+  shortAlias: Optional<String>
+  ' implicit type: boolean
+}
+
+interface SingleParam <<kind>> extends Parameter {
+  type: ParameterType
+  shortAlias: Optional<String>
+}
+
+interface ListParam <<kind>> extends Parameter {
+  itemType: ParameterType
+  shortAlias: Optional<String>
+  minSize: int
+  maxSize: Optional<Integer>
+}
+
+interface PositionalParam <<kind>> extends Parameter {
+  index: int
+  type: ParameterType
+}
+
+enum ParameterSource <<enum>> {
+  COMMAND
+  AUTH
+}
+
+enum ParameterBinding <<enum>> {
+  BODY
+  QUERY
+  PATH
+  HEADER
+  COOKIE_ENV_VAR
+}
+
+Parameter ..> ParameterSource : source
+Parameter ..> ParameterBinding : binding
+
+package Legend {
+  class legend_param as "Parameter"<<param>>
+  class legend_kind as "Parameter Kind"<<kind>>
+  class legend_enum as "Enumeration"<<enum>>
+}
+....
+
+=== Parameter (base)
+
+All four parameter kinds share these fields.
+
+[cols="1,3", options="header"]
+|===
+| Field | Description
+
+| `name` | The parameter name. Used as `--name` flag (CLI), `arguments.name` key (MCP), and the field name in the request body or query (REST).
+| `description` | Shown in `--help`, OpenAPI parameter description, and MCP `inputSchema.description`.
+| `required` | Whether the parameter must be supplied. Controls OpenAPI `required`, CLI error on missing, and MCP `inputSchema.required[]`.
+| `source` | `COMMAND` = supplied by the caller; `AUTH` = supplied by the auth layer (e.g. token from env var or header).
+| `binding` | Where the value lives on the wire (REST). CLI and MCP ignore this — all values are named inputs.
+| `allowNull` | Whether the parameter may be explicitly `null`. Produces `nullable: true` in OpenAPI schema and `["string","null"]` in JSON Schema.
+|===
+
+.ParameterBinding transport mapping
+[cols="1,3,3", options="header"]
+|===
+| Binding | REST | CLI / MCP
+
+| `BODY` | JSON request body field | `--name value` option (CLI) / `arguments.name` (MCP)
+| `QUERY` | `?name=value` query parameter | Same as BODY
+| `PATH` | `/{name}` path segment | Positional argument (CLI) / `arguments.name` (MCP)
+| `HEADER` | `X-Name: value` request header | Env var `MYAPP_NAME` (CLI) / server-side env var (MCP)
+| `COOKIE_ENV_VAR` | `Cookie: name=value` | `NAME` env var (CLI) / server-side env var (MCP)
+|===
+
+.ParameterSource transport mapping
+[cols="1,3,3", options="header"]
+|===
+| Source | REST | CLI
+
+| `COMMAND` | Any parameter location (body, query, path) | `--flag` or positional
+| `AUTH` | `Authorization` header or `Cookie` header | `MYAPP_TOKEN` env var; not a flag
+|===
+
+=== Flag
+
+A boolean switch with no value argument.
+Presence = `true`; absence = `false`.
+
+[cols="1,3,3,3", options="header"]
+|===
+| Field | REST | CLI | MCP
+
+| `name` | Boolean body field or `?name=true` query param | `--name` flag (presence=true) | `arguments.name: boolean`
+| `shortAlias` | Not applicable | `-n` single-char flag | Not applicable
+|===
+
+=== SingleParam
+
+One value of any `ParameterType`.
+
+[cols="1,3,3,3", options="header"]
+|===
+| Field | REST | CLI | MCP
+
+| `name` + `binding` | Body field, query param, path param, or header (per binding) | `--name value` | `arguments.name`
+| `shortAlias` | Not applicable | `-n value` | Not applicable
+| `type` | JSON Schema for the parameter | CLI option type (int, enum, …) | `inputSchema.properties.name` schema
+| `allowNull` | `nullable: true` in schema | Optional option treated as null when absent | `"type": ["T","null"]`
+|===
+
+=== ListParam
+
+A list of values of the same `itemType`.
+
+[cols="1,3,3,3", options="header"]
+|===
+| Field | REST | CLI | MCP
+
+| `name` | Body array field or repeated query param | `--name a --name b` or `--name a,b` | `arguments.name: ["a","b"]`
+| `itemType` | JSON Schema `items` | Option value type | `inputSchema.properties.name.items`
+| `minSize` / `maxSize` | `minItems` / `maxItems` in schema | Validated post-parse | `minItems` / `maxItems` in schema
+|===
+
+=== PositionalParam
+
+A value identified by its position, not a name prefix.
+CLI-native; mapped to named inputs for REST and MCP.
+
+[cols="1,3,3,3", options="header"]
+|===
+| Field | REST | CLI | MCP
+
+| `name` | Used as path parameter name `{name}` when `binding=PATH`, otherwise body field name | `<NAME>` positional argument at position `index` | `arguments.name` (position is irrelevant in MCP)
+| `index` | Not used (REST has no positional concept) | Determines parse order | Not used
+| `type` | JSON Schema for the parameter | CLI option type | `inputSchema.properties.name` schema
+|===
+
+== Type System
+
+[[type-system]]
+=== Diagram: Type Hierarchy
+
+.Type System
+[plantuml]
+....
+skinparam useBetaStyle true
+hide empty members
+hide circles
+
+<style>
+  classDiagram {
+    class {
+      .root    { BackgroundColor #4472c4; BorderColor #2f528f; FontColor white }
+      .scalar  { BackgroundColor #5b9bd5; BorderColor #2e75b6; FontColor white }
+      .complex { BackgroundColor #70ad47; BorderColor #538135; FontColor white }
+      .binary  { BackgroundColor #ed7d31; BorderColor #a0522d; FontColor white }
+      .secret  { BackgroundColor #c00000; BorderColor #7b0000; FontColor white }
+      .enum    { BackgroundColor #ffc000; BorderColor #c07900; FontColor black }
+    }
+  }
+</style>
+hide <<root>> stereotype
+hide <<scalar>> stereotype
+hide <<complex>> stereotype
+hide <<binary>> stereotype
+hide <<secret>> stereotype
+hide <<enum>> stereotype
+
+interface ParameterType <<root>>
+
+interface ScalarType <<scalar>> extends ParameterType
+interface StringType <<scalar>> extends ScalarType {
+  minLength: Optional<Integer>
+  maxLength: Optional<Integer>
+  pattern: Optional<String>
+  enumValues: List<String>
+  format: Optional<String>
+}
+interface IntegerType <<scalar>> extends ScalarType {
+  minValue: Optional<Long>
+  maxValue: Optional<Long>
+}
+interface NumberType <<scalar>> extends ScalarType {
+  minValue: Optional<Double>
+  maxValue: Optional<Double>
+}
+interface BooleanType <<scalar>> extends ScalarType
+
+interface CompositeType <<complex>> extends ParameterType
+interface ArrayType <<complex>> extends CompositeType {
+  items: ParameterType
+  minItems: int
+  maxItems: Optional<Integer>
+}
+interface ObjectType <<complex>> extends CompositeType {
+  properties: Map<String, ParameterType>
+  required: List<String>
+  additionalProperties: boolean
+}
+
+interface BinaryType <<binary>> extends ParameterType
+interface BlobType <<binary>> extends BinaryType {
+  encodings: List<BlobEncoding>
+  contentType: Optional<String>
+}
+interface StreamInType <<binary>> extends BinaryType
+interface StreamOutType <<binary>> extends BinaryType
+
+interface SecretType <<secret>> extends ParameterType {
+  delivery: List<SecretDelivery>
+}
+
+enum BlobEncoding <<enum>> {
+  BASE64
+  FILE_PATH
+  MULTIPART
+}
+enum SecretDelivery <<enum>> {
+  ENV_VAR
+  HEADER
+  PROMPT
+  COOKIE
+}
+
+BlobType ..> BlobEncoding : encodings
+SecretType ..> SecretDelivery : delivery
+
+package Legend {
+  class legend_root as "Root"<<root>>
+  class legend_scalar as "Scalar Type"<<scalar>>
+  class legend_complex as "Composite Type"<<complex>>
+  class legend_binary as "Binary Type"<<binary>>
+  class legend_secret as "Secret Type"<<secret>>
+  class legend_enum as "Enumeration"<<enum>>
+}
+....
+
+=== Scalar Types
+
+[cols="1,2,2,2", options="header"]
+|===
+| Type | REST (JSON Schema) | CLI | MCP (JSON Schema)
+
+| `StringType` | `{"type":"string", "minLength":…, "maxLength":…, "pattern":…, "enum":…, "format":…}` | String option; `enum` enables tab completion | Same as REST
+| `IntegerType` | `{"type":"integer", "minimum":…, "maximum":…}` | Integer option; validated at parse time | Same as REST
+| `NumberType` | `{"type":"number", "minimum":…, "maximum":…}` | Float option | Same as REST
+| `BooleanType` | `{"type":"boolean"}` | `--flag` / `--no-flag`; or `--flag=true\|false` | `{"type":"boolean"}`
+|===
+
+`StringType.format` carries semantic hints: `"date"`, `"date-time"`, `"email"`, `"uri"`, `"uuid"` — informational in JSON Schema; validated by frameworks.
+
+=== Composite Types
+
+[cols="1,2,2,2", options="header"]
+|===
+| Type | REST (JSON Schema) | CLI | MCP (JSON Schema)
+
+| `ArrayType` | `{"type":"array", "items":{…}, "minItems":…, "maxItems":…}` | `--option a --option b` (repeated); or `--option a,b` (comma-split) | Same as REST
+| `ObjectType` | `{"type":"object", "properties":{…}, "required":[…], "additionalProperties":…}` | Rarely used directly; usually nested as body (stdin JSON) | Same as REST; LLM constructs the object
+|===
+
+=== Binary Types
+
+[cols="1,2,2,2", options="header"]
+|===
+| Type | REST | CLI | MCP
+
+| `BlobType` (BASE64) | JSON string field containing base64 data | `--option <base64-string>` | `arguments.data: string` (base64)
+| `BlobType` (FILE_PATH) | Not applicable | `--option <path>` (CLI reads and encodes file) | Resource URI as `arguments.uri`
+| `BlobType` (MULTIPART) | `multipart/form-data` body part | `--option @<path>` (curl-style) or stdin | Not applicable; use base64 or resource URI
+| `StreamInType` | Request body stream (`application/octet-stream`) | stdin pipe (`cat file \| mycli …`) | Not directly; pass resource URI or base64 string
+| `StreamOutType` | Response body stream (chunked or SSE) | stdout (streaming line-by-line) | `notifications/progress` + final `content[].text`
+|===
+
+=== SecretType
+
+A sensitive value that must never appear in logs, process lists, or LLM context.
+
+[cols="1,2,2,2", options="header"]
+|===
+| Delivery | REST | CLI | MCP
+
+| `ENV_VAR` | Server reads from env; not an HTTP param | `MYAPP_TOKEN` env var | Server-side env var in MCP server config; never in `arguments`
+| `HEADER` | `Authorization: Bearer …` or `X-Api-Key: …` request header | CLI client sets the header from env | Not in `arguments`; HTTP Bearer token at transport level
+| `PROMPT` | Not applicable | Interactive `read -s` prompt (TTY only) | Not applicable; LLM must not handle raw secrets
+| `COOKIE` | `Cookie: token=…` request header | `MYAPP_SESSION_TOKEN` env var | Server-side env var; no cookie concept in MCP
+|===
+
+== Auth Model
+
+=== Diagram: Auth Hierarchy
+
+.Auth Scheme Hierarchy
+[plantuml]
+....
+skinparam useBetaStyle true
+hide empty members
+hide circles
+
+<style>
+  classDiagram {
+    class {
+      .root  { BackgroundColor #4472c4; BorderColor #2f528f; FontColor white }
+      .cred  { BackgroundColor #5b9bd5; BorderColor #2e75b6; FontColor white }
+      .flow  { BackgroundColor #70ad47; BorderColor #538135; FontColor white }
+      .cert  { BackgroundColor #ed7d31; BorderColor #a0522d; FontColor white }
+      .enum  { BackgroundColor #ffc000; BorderColor #c07900; FontColor black }
+    }
+  }
+</style>
+hide <<root>> stereotype
+hide <<cred>> stereotype
+hide <<flow>> stereotype
+hide <<cert>> stereotype
+hide <<enum>> stereotype
+
+interface AuthScheme <<root>>
+
+interface CredentialAuth <<cred>> extends AuthScheme {
+  ' token / key presented on each call
+}
+interface BearerAuth <<cred>> extends CredentialAuth {
+  issuer: Optional<String>
+  audience: Optional<String>
+}
+interface ApiKeyAuth <<cred>> extends CredentialAuth {
+  headerName: String
+  queryParamName: Optional<String>
+}
+interface EnvVarAuth <<cred>> extends CredentialAuth {
+  envVarName: String
+}
+
+interface FlowAuth <<flow>> extends AuthScheme {
+  ' requires a multi-step auth flow
+}
+interface OAuthAuth <<flow>> extends FlowAuth {
+  flows: List<OAuthFlow>
+  scopes: List<String>
+}
+interface OAuthFlow <<flow>> {
+  type: OAuthFlowType
+  authorizationUrl: Optional<String>
+  tokenUrl: String
+  scopes: Map<String, String>
+}
+enum OAuthFlowType <<enum>> {
+  AUTHORIZATION_CODE_PKCE
+  CLIENT_CREDENTIALS
+  DEVICE_CODE
+  IMPLICIT
+}
+
+interface CertificateAuth <<cert>> extends AuthScheme {
+  ' based on a TLS certificate
+}
+interface MTLSAuth <<cert>> extends CertificateAuth {
+  trustStore: Optional<String>
+}
+
+OAuthAuth "1" *-- "1..*" OAuthFlow : flows
+OAuthFlow ..> OAuthFlowType : type
+
+package Legend {
+  class legend_root as "Root"<<root>>
+  class legend_cred as "Credential Auth"<<cred>>
+  class legend_flow as "Flow Auth"<<flow>>
+  class legend_cert as "Certificate Auth"<<cert>>
+  class legend_enum as "Enumeration"<<enum>>
+}
+....
+
+=== Auth Scheme Transport Mapping
+
+[cols="1,2,2,2", options="header"]
+|===
+| AuthScheme | REST | CLI | MCP
+
+| `BearerAuth` | `Authorization: Bearer <token>` header; token is a signed JWT; `issuer` / `audience` validated | `MYAPP_TOKEN` env var; client lib sets the header automatically | HTTP transport: OAuth 2.1 Bearer; stdio: env var in server process config
+| `ApiKeyAuth` | `X-Api-Key: <key>` header or `?api_key=<key>` query param | `MYAPP_API_KEY` env var | Server-side env var; not a native MCP auth concept
+| `EnvVarAuth` | Server reads env var for the secret; no HTTP-level representation | `ENVVAR_NAME=value mycli …` | Primary MCP auth mechanism for stdio transport; env injected via client `mcpServers` config
+| `OAuthAuth` (AuthCode+PKCE) | OAuth 2.0 Authorization Code + PKCE; `302` redirect flow | `mycli login` opens browser; local callback server captures code | OAuth 2.1 Authorization Code + PKCE; HTTP transport only; `/.well-known/oauth-authorization-server` discovery
+| `OAuthAuth` (ClientCredentials) | OAuth 2.0 Client Credentials; service-to-service | Token in env var; no interactive flow | OAuth 2.1 Client Credentials; HTTP transport
+| `OAuthAuth` (DeviceCode) | OAuth 2.0 Device Code; headless device login | `mycli login` device flow: print code + URL; poll | Not in MCP 2025-03-26 spec
+| `MTLSAuth` | Client presents certificate in TLS handshake; no `Authorization` header | `--cert client.pem --key client.key`; TLS handled by runtime | No equivalent; use Bearer or EnvVar instead
+|===
+
+== Result and Error Details
+
+=== OperationResult — content type matrix
+
+[cols="1,2,2,2", options="header"]
+|===
+| ParameterType in result | REST | CLI | MCP
+
+| `StringType` | `text/plain` or `application/json` body | stdout (plain text) | `content[0].type = "text"`, `content[0].text`
+| `IntegerType` / `NumberType` | `text/plain` or JSON number body | stdout (number as string) | `content[0].text` (stringified)
+| `BooleanType` | `true`/`false` in body | stdout or exit code (0=true, 1=false) | `content[0].text = "true"/"false"`
+| `ArrayType` | JSON array body | stdout (one item per line; or `--format json`) | `content[].text` (JSON array string) or one content item per element
+| `ObjectType` | JSON object body | stdout (`--format json\|table\|csv`) | `content[0].text` (JSON string)
+| `BlobType` | Binary body with `Content-Type`; or base64 JSON string | stdout (raw bytes) or `--output-file` | `content[0].type = "image"` (images) or `content[0].type = "resource"` (other binary)
+| `StreamOutType` | Chunked body or `text/event-stream` | stdout (streaming line-by-line) | `notifications/progress` events + final `content[]`
+|===
+
+== MCP-Specific Extensions
+
+These concepts extend `ApiDefinition` for MCP servers.
+REST can represent them as standard GET endpoints; CLI can represent them as subcommands.
+
+=== Diagram: MCP Extensions
+
+.MCP-Specific Extensions
+[plantuml]
+....
+skinparam useBetaStyle true
+hide empty members
+hide circles
+
+<style>
+  classDiagram {
+    class {
+      .mcp   { BackgroundColor #7030a0; BorderColor #4b0082; FontColor white }
+      .enum  { BackgroundColor #ffc000; BorderColor #c07900; FontColor black }
+    }
+  }
+</style>
+hide <<mcp>> stereotype
+hide <<enum>> stereotype
+
+interface Resource <<mcp>> {
+  name: String
+  description: Optional<String>
+  uri: Optional<String>
+  uriTemplate: Optional<String>
+  mimeType: Optional<String>
+}
+
+interface Prompt <<mcp>> {
+  name: String
+  description: Optional<String>
+  arguments: List<PromptArgument>
+}
+
+interface PromptArgument <<mcp>> {
+  name: String
+  description: Optional<String>
+  required: boolean
+}
+
+interface SamplingConfig <<mcp>> {
+  costPriority: Optional<Double>
+  speedPriority: Optional<Double>
+  intelligencePriority: Optional<Double>
+  maxTokens: Optional<Integer>
+  systemPrompt: Optional<String>
+  includeContext: IncludeContext
+}
+
+enum IncludeContext <<enum>> {
+  NONE
+  THIS_SERVER
+  ALL_SERVERS
+}
+
+interface Capability <<mcp>> {
+  name: String
+  listChanged: boolean
+  subscribe: boolean
+}
+
+Prompt "1" *-- "0..*" PromptArgument : arguments
+SamplingConfig ..> IncludeContext : includeContext
+
+package Legend {
+  class legend_mcp as "MCP Extension"<<mcp>>
+  class legend_enum as "Enumeration"<<enum>>
+}
+....
+
+=== Resource
+
+A read-only, URI-addressed data source that the server exposes to clients (and LLMs).
+
+[cols="1,3", options="header"]
+|===
+| Field | Description
+
+| `name` | Human-friendly display name.
+| `description` | Explains the content. LLM reads this when deciding whether to fetch the resource.
+| `uri` | Fixed URI for a concrete resource (e.g. `file:///home/alice/notes.txt`).
+| `uriTemplate` | URI template with `{variable}` placeholders for parameterised resources.
+| `mimeType` | MIME type hint (e.g. `text/markdown`, `application/json`).
+|===
+
+.Transport mapping
+[cols="1,3", options="header"]
+|===
+| Transport | Mapping
+
+| REST | `uri` / `uriTemplate` → `GET /resources/{uri}` endpoint; `mimeType` → response `Content-Type`
+| CLI | `mycli resources list` / `mycli resources get <uri>`
+| MCP | `resources/list` + `resources/read`; templates returned as `resourceTemplates[]`
+|===
+
+=== Prompt
+
+A named, parameterized LLM prompt template exposed by the server.
+
+[cols="1,3", options="header"]
+|===
+| Field | Description
+
+| `name` | Unique identifier used in `prompts/get`.
+| `description` | What this prompt template does. Shown in `prompts/list`.
+| `arguments` | Named, typed inputs used to fill the template.
+|===
+
+.Transport mapping
+[cols="1,3", options="header"]
+|===
+| Transport | Mapping
+
+| REST | `GET /prompts/{name}?arg=value` → returns rendered prompt text
+| CLI | `mycli prompts get <name> --arg value` → prints rendered prompt
+| MCP | `prompts/get` → `messages[]` array for priming the LLM
+|===
+
+=== SamplingConfig
+
+Allows an MCP server to request LLM completions from the client (server → client direction).
+This enables agentic server behaviour.
+
+.Transport mapping
+[cols="1,3", options="header"]
+|===
+| Transport | Mapping
+
+| REST | No equivalent (HTTP is strictly client-initiated)
+| CLI | No equivalent (CLI process cannot call back into the shell's LLM)
+| MCP | `sampling/createMessage` request from server to client; `modelPreferences` carries the priority fields
+|===
+
+== REST-Specific Extensions
+
+These concepts are first-class on `Operation` and are used only by the REST adapter.
+
+=== HttpMethod
+
+Determines the HTTP verb for an operation's REST endpoint.
+
+[cols="1,2,2,2", options="header"]
+|===
+| Method | Safe / Idempotent | Unified model intent | CLI / MCP equivalent
+
+| `GET` | Safe + idempotent | Read-only operation; no side effects; cacheable | Read subcommand / `get_` tool; both treat as normal call
+| `POST` | Neither | Create or trigger; default when `httpMethod` absent | Create subcommand / `create_` tool
+| `PUT` | Idempotent | Full replace of a resource | Replace subcommand / `replace_` tool
+| `PATCH` | Neither* | Partial update | Update subcommand / `update_` tool
+| `DELETE` | Idempotent | Remove a resource | Delete subcommand / `delete_` tool
+| `HEAD` | Safe + idempotent | Existence check; no body | Check subcommand / no MCP convention
+| `OPTIONS` | Safe + idempotent | CORS preflight; capabilities query | Not applicable
+|===
+
+=== Path Template Derivation
+
+When the REST adapter generates a URL path from an `Operation`, it uses this algorithm:
+
+. Start with the group hierarchy path: `/<group1>/<group2>/…`
+. Append the operation name: `/<operation-name>`
+. For each `PositionalParam` with `binding=PATH`, replace the matching segment with `{name}`
+. For each `SingleParam` with `binding=PATH`, add `/{name}` to the path
+
+Example: group `users`, operation `get`, param `id` (PATH) → `GET /users/get/{id}`
+Or with naming convention: operation `get-user`, param `id` → `GET /users/{id}`
+
+=== Versioning Hints (REST-only)
+
+REST APIs need a versioning strategy. These are adapter-level concerns not in the core model:
+
+[cols="1,2,2", options="header"]
+|===
+| Strategy | REST | CLI / MCP
+
+| URL path prefix (`/v2/`) | Prepend to all derived paths | CLI: `--api-version` env var; MCP: separate server instance
+| Date header (`X-Api-Version`) | Global request header | CLI: `MYAPP_API_VERSION` env var; MCP: env var in server config
+| `Accept` version | `Accept: application/vnd.example.v2+json` | Not applicable
+|===
+
+== Capability Negotiation (MCP-only)
+
+MCP requires explicit capability negotiation at connection time.
+The capabilities are derived from the `ApiDefinition`:
+
+[cols="1,2", options="header"]
+|===
+| MCP Capability | Derived from
+
+| `tools` | `ApiDefinition.operations` and all `groups` (non-empty → `tools` capability advertised)
+| `tools.listChanged` | `true` if the server supports dynamic operation registration
+| `resources` | `ApiDefinition.resources` (non-empty → `resources` capability advertised)
+| `resources.subscribe` | `true` if any resource supports change watching
+| `prompts` | `ApiDefinition.prompts` (non-empty → `prompts` capability advertised)
+| `logging` | Always advertised; maps to server-side log emission
+| `sampling` (client) | Declared by the MCP client, not the server
+|===
+
+== Complete Element–Transport Mapping Summary
+
+[cols="2,2,2,2", options="header"]
+|===
+| Unified Element | → REST | → CLI | → MCP
+
+| `ApiDefinition` | OpenAPI `info` + `servers` + `security` | Program entrypoint + `--help` | `serverInfo` + capabilities in `initialize`
+| `OperationGroup` | OpenAPI tag + optional path prefix | Subcommand group | Tool name namespace prefix
+| `Operation` | `operationId` + HTTP method + path | Command / subcommand | Tool definition
+| `Operation.httpMethod` | HTTP verb | No effect (verb is the subcommand itself) | No effect (all tools are equivalent)
+| `Operation.callbacks` | OpenAPI `callbacks` (webhooks) | No equivalent | No equivalent; LLM polls
+| `OperationResult` | Response body + `Content-Type` | stdout + `--format` | `content[]` array
+| `OperationResult.acceptableContentTypes` | `content` entries negotiated via `Accept` header | Auto-generated `--format` flag | Ignored; always `content[].text`
+| `OperationResult.streaming` | `text/event-stream` or chunked | NDJSON line-by-line stdout | `notifications/progress` + final result
+| `OperationError` | HTTP status code + error body | Exit code + stderr message | `isError: true` + `content[].text`
+| `ErrorCategory` | Default HTTP status via `resolvedHttpStatus()` | Default exit code via `resolvedExitCode()` | Binary `isError`; `code` in text
+| `Callback` | OpenAPI `callbacks` object | No equivalent | No equivalent
+| `Parameter.binding=BODY` | JSON body field | `--option value` | `arguments.option`
+| `Parameter.binding=QUERY` | `?option=value` | `--option value` | `arguments.option`
+| `Parameter.binding=PATH` | `/{option}` path segment | Positional argument | `arguments.option`
+| `Parameter.binding=HEADER` | `X-Option: value` header | `OPTION` env var | Server-side env var
+| `Parameter.binding=COOKIE_ENV_VAR` | `Cookie: option=value` | `OPTION` env var | Server-side env var
+| `Parameter.source=AUTH` | `Authorization` / `Cookie` header | Auth env var | Server-side env var; never in `arguments`
+| `Flag` | Boolean query param or body field | `--flag` / `--no-flag` | `arguments.flag: boolean`
+| `SingleParam` | Typed body field, query, path, or header | `--option value` with type validation | Typed `arguments.option`
+| `ListParam` | Array body field or repeated query param | `--option a --option b` | `arguments.option: [array]`
+| `PositionalParam` | Path parameter `{name}` | `<NAME>` positional at index | `arguments.name`
+| `StringType` | `{"type":"string", constraints…}` | String option with validation | Same JSON Schema
+| `IntegerType` | `{"type":"integer", bounds…}` | Integer option | Same JSON Schema
+| `NumberType` | `{"type":"number", bounds…}` | Float option | Same JSON Schema
+| `BooleanType` | `{"type":"boolean"}` | `--flag` / `--no-flag` | `{"type":"boolean"}`
+| `ArrayType` | `{"type":"array", "items":{…}}` | Repeated option | Same JSON Schema
+| `ObjectType` | `{"type":"object", "properties":{…}}` | JSON string option or stdin | Same JSON Schema
+| `BlobType` (BASE64) | Base64 string in JSON body | `--option <base64>` | `arguments.data: base64 string`
+| `BlobType` (FILE_PATH) | Not applicable | `--option <path>` | Resource URI in `arguments`
+| `BlobType` (MULTIPART) | `multipart/form-data` | stdin or `--file @<path>` | Not applicable
+| `StreamInType` | Request body stream | stdin pipe | Resource URI or base64 string
+| `StreamOutType` | Chunked / SSE response | stdout streaming | `notifications/progress` + final result
+| `SecretType` (ENV_VAR) | Server reads env; not a request param | `MYAPP_TOKEN` env var | Server-side env var in MCP server config
+| `SecretType` (HEADER) | `Authorization` / `X-Api-Key` header | CLI lib sets header from env | OAuth Bearer at HTTP transport level
+| `SecretType` (PROMPT) | Not applicable | Interactive `read -s` (TTY only) | Not applicable
+| `SecretType` (COOKIE) | `Cookie: token=value` | `MYAPP_SESSION_TOKEN` env var | Server-side env var
+| `BearerAuth` | `Authorization: Bearer <JWT>` | `MYAPP_TOKEN` env var | OAuth 2.1 Bearer (HTTP) / env var (stdio)
+| `ApiKeyAuth` | `X-Api-Key` header or `?api_key` param | `MYAPP_API_KEY` env var | Server-side env var
+| `EnvVarAuth` | Server-side env; no HTTP header | Shell env var per invocation | Primary stdio auth; env in `mcpServers` config
+| `OAuthAuth` (AuthCode+PKCE) | OAuth 2.0 Authorization Code + PKCE | `mycli login` browser flow | OAuth 2.1 Authorization Code + PKCE (HTTP)
+| `OAuthAuth` (ClientCreds) | OAuth 2.0 Client Credentials | Service account env var | OAuth 2.1 Client Credentials (HTTP)
+| `OAuthAuth` (DeviceCode) | OAuth 2.0 Device Code | `mycli login` device flow | Not in MCP spec
+| `MTLSAuth` | Client certificate in TLS handshake | `--cert` / `--key` flags | No equivalent
+| `Resource` | `GET /resources/{uri}` endpoint | `mycli resources get <uri>` | `resources/list` + `resources/read`
+| `Prompt` | `GET /prompts/{name}?arg=value` | `mycli prompts get <name> --arg value` | `prompts/list` + `prompts/get`
+| `SamplingConfig` | No equivalent | No equivalent | `sampling/createMessage` (server → client)
+|===

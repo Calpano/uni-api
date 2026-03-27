@@ -18,6 +18,10 @@ At the core, don't think in terms of _Controllers_ or _Endpoints_ — think in t
 A `Command` is an atomic unit of work that contains:
 
 * **Metadata** — Name, Description, Version
+* **HTTP Method** — `GET` for idempotent read operations, `POST` for mutations (default).
+  The REST adapter uses this to choose the HTTP verb and whether to put parameters in the
+  URL query string (GET) or the JSON request body (POST/PUT/PATCH/DELETE).
+  CLI and MCP adapters ignore this field entirely.
 * **Input Schema** — The Parameters
 * **Execution Logic** — The Java Code
 
@@ -30,7 +34,7 @@ To map across platforms, inputs must be **declarative** and **typed**.
 | Primitive
 | CLI
 | REST
-| MCP
+| MCPis
 | Java
 
 | Named param (long)
@@ -69,11 +73,19 @@ To map across platforms, inputs must be **declarative** and **typed**.
 | — (not a native concept)
 | `InputStream` parameter
 
-| Env vars
-| `$API_KEY`, `$MY_APP_URL`
-| Server-side env only, not exposed
-| Server-side env only, not exposed
-| `System.getenv("API_KEY")`
+| Parameter binding +
+(`ParameterBinding`)
+| Always `--flag` or positional — binding is ignored
+| `BODY` → JSON body field; `QUERY` → `?name=value`; `PATH` → `/{name}`; `HEADER` → request header; `COOKIE_ENV_VAR` → cookie
+| `BODY`/`QUERY`/`PATH` → `arguments.*`; `HEADER` → `_meta.*`; `COOKIE_ENV_VAR` → server-side only
+| Derived from the parameter's position/annotation
+
+| Env vars / cookies +
+(`COOKIE_ENV_VAR` binding)
+| `$MY_PARAM` — ambient session value, not passed as a flag
+| `Cookie: my_param=value` — ambient session value, not in the request body
+| Server-side session context only — the LLM never supplies this value
+| Injected from environment or session store
 
 | Config file
 | `~/.myrc`, `.config/app.yaml`, `--config`
@@ -82,8 +94,8 @@ To map across platforms, inputs must be **declarative** and **typed**.
 | `application.properties` / Spring Config
 
 | Secret (password / token)
-| `$SECRET` env var or interactive prompt
-| `Authorization` header
+| `$SECRET` env var, interactive prompt, or `COOKIE_ENV_VAR` binding
+| `Authorization` header, `COOKIE_ENV_VAR` binding for cookie delivery
 | Server-side only — never in `arguments`
 | `@Context` injection / vault
 
@@ -135,10 +147,11 @@ OpenAPI (Swagger) docs, and MCP tool `inputSchema`.
 | Always JSON — structured in `content[]`
 | POJO / `UnifiedResult<T>`
 
-| Content format negotiation
-| `--format json\|table\|csv`
-| `Content-Type` response + `Accept` request
-| Always JSON (no negotiation)
+| Content format negotiation +
+(`acceptableContentTypes`)
+| `--format json\|table\|csv` — flag auto-generated from `acceptableContentTypes` list
+| `Accept` request header selects the response media type from the `acceptableContentTypes` list
+| Always JSON — no negotiation regardless of `acceptableContentTypes`
 | Return type + serialization config
 
 | Streaming output
@@ -192,10 +205,11 @@ MCP:: Returns the entire envelope so the AI can see both the payload and feedbac
 | `content[].text` with `isError: true`
 | `exception.getMessage()` / cause chain
 
-| Error classification
-| Exit code convention: `1` = runtime, `2` = usage
-| `400` client, `401/403` auth, `404` not found, `5xx` server
-| JSON-RPC error codes: `-32700` parse, `-32600` invalid, `-32601` not found
+| Error classification +
+(`ErrorCategory`)
+| `resolvedExitCode()`: `CLIENT_INPUT`/`UNPROCESSABLE` → 2; all others → 1; explicit `exitCode` overrides
+| `resolvedHttpStatus()`: derived from `ErrorCategory` (e.g. `NOT_FOUND` → 404, `SERVER_ERROR` → 500); explicit `httpStatus` overrides
+| All `OperationError` entries produce `isError: true` — no separate flag needed
 | Exception hierarchy: `IllegalArgumentException`, `SecurityException`, domain exceptions
 
 | Error output channel
@@ -211,6 +225,37 @@ In MCP, there are two error layers:
 
 * **Protocol-level errors** — JSON-RPC `{"error": {"code": -32xxx, "message": "..."}}` for things like unknown tool name or malformed request.
 * **Tool-level errors** — A normal tool result with `isError: true` and the error description in `content[].text`. This is the preferred way to signal domain errors (e.g. "report not found"), as the LLM can read and reason about the message.
+
+Every entry in an operation's `errors[]` list automatically produces `isError: true` on the MCP transport.
+There is no per-error opt-out flag — if it is in the list, it is an error on all transports.
+====
+
+[NOTE]
+====
+`ErrorCategory` provides a three-level resolution for transport-specific codes:
+
+. Explicit `httpStatus` / `exitCode` override (highest priority)
+. `ErrorCategory` default (e.g. `NOT_FOUND` → HTTP 404, exit 1)
+. Hard fallback: HTTP 500, exit 1
+
+Use `resolvedHttpStatus()` and `resolvedExitCode()` in adapters instead of reading optional fields directly.
+A mapping table:
+
+[cols="2,1,1", options="header"]
+|===
+| ErrorCategory | HTTP | Exit
+
+| `CLIENT_INPUT` | 400 | 2
+| `NOT_FOUND` | 404 | 1
+| `UNAUTHORIZED` | 401 | 1
+| `FORBIDDEN` | 403 | 1
+| `CONFLICT` | 409 | 1
+| `UNPROCESSABLE` | 422 | 2
+| `RATE_LIMITED` | 429 | 1
+| `SERVER_ERROR` | 500 | 1
+| `NOT_IMPLEMENTED` | 501 | 1
+| `SERVICE_UNAVAILABLE` | 503 | 1
+|===
 ====
 
 == Identity Primitives (The "Who")
@@ -237,6 +282,20 @@ Map this to a **Job ID**.
 CLI::: `"Job started, check status with --job-id 123."`
 REST::: `202 Accepted` with a `Location` header pointing to a polling endpoint.
 MCP::: The agent is told to "Poll this tool again in 10 seconds."
+
+Server-initiated (Callback / Webhook)::
+An operation can register one or more `Callback` objects.
+Each callback describes a URL expression (resolved from the triggering request) and the
+payload shape the server will POST to that URL when a condition is met — the uni-api
+equivalent of OpenAPI `callbacks` or webhooks.
++
+[horizontal]
+REST::: Rendered as OpenAPI `callbacks` on the operation.
+CLI::: Ignored — no callback mechanism in a shell session.
+MCP::: Ignored — the LLM polls instead of receiving push events.
++
+Example URL expression: `{$request.body#/callbackUrl}` — resolves to a field in the
+request body that the caller supplied when invoking the operation.
 
 == CLI
 
@@ -696,8 +755,10 @@ end note
 
 note bottom of operation
   CLI:  Command
-  REST: Endpoint (HTTP method + path)
+  REST: Endpoint (httpMethod + path)
   MCP:  Tool
+  httpMethod: GET = idempotent read
+              POST = mutation (default)
 end note
 
 ' ── Parameter (detail: see Parameter Model diagram) ────────────
@@ -710,13 +771,22 @@ class argumentType as "Argument Type"<<type>>
 
 ' ── Output / Error ─────────────────────────────────────────────
 
-class resultDescriptor as "Operation Result\nstreaming: Boolean\ncontentType"<<output>>
-class errorDescriptor as "Error\ncode\nmessage\nhttpStatus\nexitCode\nmcpIsError"<<output>>
+class resultDescriptor as "Operation Result\nstreaming: Boolean\ncontentType?\nacceptableContentTypes[]"<<output>>
+class errorDescriptor as "Error\ncode\nmessage\ncategory?\nhttpStatus?\nexitCode?"<<output>>
+class callback as "Callback\nname\nurlExpression\npayload: Operation"<<output>>
 
 note right of errorDescriptor
-  CLI:  exit code (1=error, 2=usage)
-  REST: HTTP 4xx / 5xx status
-  MCP:  isError: true + content[].text
+  CLI:  resolvedExitCode()
+  REST: resolvedHttpStatus()
+  MCP:  always isError: true
+  Category provides defaults;
+  explicit fields override.
+end note
+
+note right of callback
+  REST: OpenAPI callbacks / webhooks
+  CLI:  — (ignored)
+  MCP:  — (ignored)
 end note
 
 ' ── Auth Scheme ────────────────────────────────────────────────
@@ -742,6 +812,7 @@ operation --> "0..1" authScheme : overrides
 operation *-- "1..*" parameter
 operation *-- "1" resultDescriptor
 operation *-- "0..*" errorDescriptor
+operation *-- "0..*" callback
 
 resultDescriptor --> "1" argumentType
 
@@ -785,8 +856,9 @@ package Legend {
 
 ' ── Parameter hierarchy ─────────────────────────────────────────
 
-class parameter as "Parameter\nallowNull"<<input>>
+class parameter as "Parameter\nallowNull\nbinding?"<<input>>
 class parameterSource as "Source\nCOMMAND\nCONTEXT_INJECTED\nAUTH"<<input>>
+class parameterBinding as "Binding\nBODY\nQUERY\nPATH\nHEADER\nCOOKIE_ENV_VAR"<<input>>
 class namedParameter as "Named Parameter"<<input>>
 class flag as "Flag\n(no argument)"<<input>>
 class singleParam as "Single"<<input>>
@@ -794,9 +866,21 @@ class listParam as "List\nminSize\nmaxSize"<<input>>
 class positionalParam as "Positional"<<input>>
 
 note right of parameter
-  CLI:  --option / positional arg
-  REST: query | path | header | body
-  MCP:  arguments.*
+  CLI:  --option / positional (binding ignored)
+  REST: binding drives location:
+        BODY → JSON body
+        QUERY → ?name=value
+        PATH  → /{name}
+        HEADER → request header
+        COOKIE_ENV_VAR → Cookie header
+  MCP:  arguments.* (binding ignored)
+end note
+
+note right of parameterBinding
+  COOKIE_ENV_VAR unifies:
+  HTTP cookie ↔ CLI $ENV_VAR
+  Both are ambient session values
+  not passed as explicit arguments.
 end note
 
 ' ── Types referenced by parameters ──────────────────────────────
@@ -806,7 +890,7 @@ class jsonType as "JSON"<<type>>
 class largeType as "Large"<<type>>
 
 class stringType as "String\nminLength\nmaxLength\npattern\nformat\nenum[]"<<type>>
-class secretType as "Secret\nenvVar\nheader\nprompt\ninjected"<<type>>
+class secretType as "Secret\nenvVar\nheader\ncookie\nprompt\ninjected"<<type>>
 class numberType as "Number\nminValue\nmaxValue\nenum[]"<<type>>
 class integerType as "Integer"<<type>>
 class booleanType as "Boolean"<<type>>
@@ -830,6 +914,7 @@ end note
 ' ── Parameter relations ──────────────────────────────────────────
 
 parameter --> "1" parameterSource
+parameter --> "0..1" parameterBinding
 parameter <|-- namedParameter
 parameter <|-- positionalParam
 namedParameter <|-- flag
@@ -977,16 +1062,20 @@ This approach lets you write the logic **once** and project it everywhere:
 
 [source,java]
 ----
-@UnifiedTool(name = "get_report", description = "Generates a PDF report")
+@UnifiedTool(name = "get_report", description = "Generates a PDF report",
+             httpMethod = HttpMethod.GET)                                   // <1>
 public UnifiedResult<Report> execute(
-    @Param(desc = "Year of the report") int year,  // <1>
-    @Context UserContext user                       // <2>
-) throws ReportNotFoundException {                 // <3>
+    @Param(desc = "Year of the report",
+           binding = ParameterBinding.QUERY) int year,                     // <2>
+    @Context UserContext user                                               // <3>
+) throws ReportNotFoundException {                                         // <4>
     // Business logic here...
 }
 ----
-<1> Reflected to: `--year` CLI flag, `?year=` query param, `arguments.year` JSON property.
-<2> Reflected to: local OS user (CLI), JWT claims (REST), `_meta.agent_id` (MCP).
-<3> Reflected to: exit code `1` + stderr (CLI), `404` response (REST), `isError: true` (MCP).
+<1> REST adapter routes via `GET /api/operations/get_report`; CLI and MCP ignore `httpMethod`.
+<2> `binding = QUERY` → `?year=2024` in REST (natural for GET); `--year 2024` in CLI; `arguments.year` in MCP.
+<3> Reflected to: local OS user (CLI), JWT claims (REST), `_meta.agent_id` (MCP).
+<4> Reflected to: `resolvedExitCode()` = 1 + stderr (CLI), `resolvedHttpStatus()` = 404 (REST), `isError: true` (MCP). +
+    Shorthand: `.category(ErrorCategory.NOT_FOUND)` sets both codes automatically.
 
-Write once → expose as MCP Tool, REST endpoint, and Picocli CLI command simultaneously via Java Reflection auto-discovery.
+Write once → expose as MCP Tool, REST endpoint (GET or POST), and Picocli CLI command simultaneously via Java Reflection auto-discovery.

@@ -1,0 +1,473 @@
+= uni-api vs. OpenAPI: A Comparison
+:toc: left
+:toc-title: Contents
+:toclevels: 3
+:sectnums:
+:icons: font
+:source-highlighter: highlight.js
+
+This document compares the uni-api model of defining specifications with
+link:https://www.openapis.org/[OpenAPI 3.x], the dominant standard for describing REST APIs.
+
+== What is OpenAPI?
+
+OpenAPI (formerly Swagger) is a YAML or JSON specification format for HTTP/REST APIs.
+An OpenAPI document describes URL paths, HTTP methods, parameters, request bodies,
+response schemas, and security schemes. Tooling reads the document to generate
+client SDKs, server stubs, interactive documentation (Swagger UI), and test suites.
+
+.Minimal OpenAPI 3.1 document
+[source,yaml]
+----
+openapi: "3.1.0"
+info:
+  title: My Service
+  version: "1.0.0"
+paths:
+  /greet:
+    get:
+      operationId: greet
+      summary: Returns a greeting
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: string
+        "400":
+          description: Bad request
+----
+
+== What is uni-api?
+
+uni-api describes an API once as a `UniApiDefinition` Java object and exposes it
+simultaneously as a REST server, a CLI tool, and an MCP server — all from a single
+`IExecutor` implementation.
+The REST adapter auto-generates an OpenAPI spec from the live definition at request time.
+
+.Equivalent uni-api definition
+[source,java]
+----
+UniApiDefinition def = ModelBuilder.api("my-service", "1.0")
+    .operation(ModelBuilder.operation("greet")
+        .description("Returns a greeting")
+        .param(ModelBuilder.single("name",
+            ModelBuilder.stringType().minLength(1).build())
+            .build())
+        .result(ModelBuilder.result(ModelBuilder.stringType().build()).build())
+        .error(ModelBuilder.error("BAD_INPUT", "Invalid name supplied")
+            .httpStatus(400).exitCode(2).build())
+        .build())
+    .build();
+----
+
+The REST adapter exposes this definition as:
+
+[source]
+----
+POST /api/operations/greet        ← invoke
+GET  /openapi.json                ← auto-generated spec
+GET  /openapi.yaml                ← auto-generated spec
+----
+
+== Commonalities
+
+Both models describe callable API operations with typed inputs, typed outputs, and
+structured errors, using JSON Schema as the common type vocabulary.
+
+.Shared concepts
+[cols="1,2,2", options="header"]
+|===
+| Concept
+| OpenAPI
+| uni-api
+
+| API identity
+| `info.title`, `info.version`, `info.description`
+| `UniApiDefinition.name()`, `.version()`, `.description()`
+
+| Operation unit
+| `PathItem` + HTTP method (e.g. `GET /greet`) with `operationId`
+| `Operation` with `name()`
+
+| Operation description
+| `operation.summary` / `operation.description`
+| `Operation.description()`
+
+| Named input parameter
+| `parameters[]` with `name`, `in`, `schema`, `description`
+| `Single` / `Flag` / `ListParam` with `name()`, `description()`, `ArgumentType`
+
+| Type system
+| JSON Schema: `type`, `format`, `minimum`, `maximum`, `minLength`, `pattern`, `enum`, …
+| Mirrors JSON Schema: `stringType`, `integerType`, `numberType`, `booleanType`, `arrayType`, `objectType` with matching constraints
+
+| Required / nullable
+| `required: true` on parameter; `nullable: true` on schema
+| `Parameter.allowNull()` (false = required)
+
+| Structured object type
+| JSON Schema `object` with `properties`
+| `ObjectType` with `namedParameter` properties
+
+| Array / list type
+| JSON Schema `array` with `items`, `minItems`, `maxItems`
+| `ArrayType` / `ListParam` with item type, `minItems`, `maxItems`
+
+| Enum constraint
+| JSON Schema `enum: [val1, val2]`
+| `StringType.enum_()` / `NumberType.enum_()`
+
+| Error responses
+| `responses` map: status code → schema (e.g. `"404": {description: "Not found"}`)
+| `OperationError` with `code`, `message`, optional `httpStatus()`
+
+| Authentication
+| `securitySchemes`: `http` (bearer/basic), `apiKey`, `oauth2`, `openIdConnect`
+| `AuthScheme` hierarchy: `BearerAuth`, `ApiKeyAuth`, `OAuthScheme`
+
+| Per-operation auth override
+| `security[]` on the operation overrides the global `security[]`
+| `Operation.authOverride()` overrides `UniApiDefinition.defaultAuth()`
+
+| Reusable definitions
+| `components.schemas`, `components.parameters`, `components.responses`, `components.securitySchemes`
+| Java object references — define a type or parameter once in Java and share it across operations
+
+| Human documentation
+| `description` fields throughout the document; rendered by Swagger UI
+| `description()` on API, group, operation, and parameter; rendered by CLI `--help` and MCP tool descriptions
+|===
+
+== Differences
+
+[[diff-format]]
+=== Definition format: file vs. object graph
+
+OpenAPI:: A static YAML or JSON *file* that lives alongside or separately from the code.
+The spec and the implementation can drift apart silently — updating one does not
+automatically update the other. Annotations (`@Operation`, `@Parameter`) or code
+generators partially bridge the gap but require a build step.
+
+uni-api:: A Java *object graph* built by the `ModelBuilder` DSL at runtime.
+There is no separate file. The `UniApiDefinition` the REST adapter reads at
+`GET /openapi.json` time is the same object the `IExecutor` was registered with — they
+cannot drift. Renaming an operation in the DSL immediately changes the generated spec,
+the CLI sub-command, and the MCP tool name simultaneously.
+
+*Why the difference:* OpenAPI is designed for interoperability across languages and
+teams — a language-agnostic contract that any toolchain can consume. uni-api is a
+Java-first runtime abstraction where the source of truth is the code, not a document.
+
+[[diff-transport]]
+=== Transport scope: REST-only vs. multi-transport
+
+OpenAPI:: Describes HTTP endpoints. Every concept — paths, methods, headers, status codes,
+content negotiation — is HTTP-specific. There is no model for CLI flags, stdin pipes,
+or JSON-RPC tool calls.
+
+uni-api:: A single `UniApiDefinition` is simultaneously projected onto:
+
+[horizontal]
+REST adapter::: `POST /api/operations/{name}` + auto-generated OpenAPI spec
+CLI adapter::: picocli sub-commands with `--flag` options
+MCP adapter::: `tools/list` + `tools/call` over stdio, SSE, or Streamable HTTP
+
+The same operation, the same parameters, the same error descriptions, the same auth
+schemes — rendered four different ways from one definition.
+
+*Why the difference:* OpenAPI was built to describe one protocol well. uni-api was built
+to eliminate the maintenance burden of writing separate definitions for each transport.
+
+[[diff-operation-identity]]
+=== Operation identity: path + method vs. name
+
+OpenAPI:: An operation is identified by the combination of an HTTP *path* and an HTTP
+*method* (`GET /users/{id}`, `DELETE /users/{id}`). The path carries resource identity
+(e.g. `{id}`) and the method encodes the intent (read vs. delete). `operationId` is
+optional and used only by tooling.
+
+uni-api:: An operation has a single *name* (`get_user`, `delete_user`). The REST adapter
+maps every operation to `POST /api/operations/{name}`, passing all arguments in the JSON
+request body. There are no path parameters and no HTTP method semantics in the definition
+itself.
+
+.Mapping comparison
+[cols="2,2,2", options="header"]
+|===
+| Intent
+| OpenAPI
+| uni-api REST adapter
+
+| Read a resource by ID
+| `GET /users/{id}`
+| `POST /api/operations/get_user` `{"id": 42}`
+
+| Delete a resource
+| `DELETE /users/{id}`
+| `POST /api/operations/delete_user` `{"id": 42}`
+
+| Create a resource
+| `POST /users`
+| `POST /api/operations/create_user` `{...}`
+|===
+
+*Why the difference:* OpenAPI's path-and-method model is idiomatic REST and maps
+naturally to HTTP caching, proxies, and browser behaviour. uni-api's single-endpoint
+model is the only approach that translates cleanly to CLI sub-commands and MCP tool calls,
+which have no concept of HTTP methods or URL path parameters.
+
+[[diff-parameters]]
+=== Parameter locations
+
+OpenAPI:: Parameters have an explicit `in` location:
+
+[horizontal]
+`in: path`::: Embedded in the URL (`/users/{id}`) — always required
+`in: query`::: Appended after `?` (`?year=2024`) — optional or required
+`in: header`::: HTTP request header (`X-Custom-Header`) — typically cross-cutting
+`in: cookie`::: HTTP cookie — typically for browser sessions
+
+The request body is a separate `requestBody` object, distinct from `parameters[]`.
+
+uni-api:: Parameters have a `ParameterSource`, not a location:
+
+COMMAND::: User-supplied input. The REST adapter puts everything in the JSON request
+body; the CLI adapter maps it to `--flag` options or positional arguments; the MCP
+adapter maps it to `arguments.*`.
+
+CONTEXT_INJECTED::: Framework-injected values never sent over the wire (e.g. the
+`UserContext` principal). OpenAPI has no equivalent — the closest analogue is a
+security requirement, but it produces no visible parameter in the spec.
+
+AUTH::: Credentials extracted from the transport layer. The REST adapter maps these to
+the `Authorization` header; the CLI adapter maps them to env vars; MCP keeps them
+server-side. OpenAPI models this via `securitySchemes` attached to the operation, not
+as a parameter.
+
+*Why the difference:* OpenAPI's four locations are all HTTP-specific. A parameter that
+lives in a path segment has no CLI or JSON-RPC equivalent. uni-api abstracts away the
+location and lets each adapter decide the correct wire format.
+
+[[diff-http-method]]
+=== HTTP method semantics
+
+OpenAPI:: Each path item declares separate `get`, `post`, `put`, `patch`, `delete`
+operations. HTTP method choice encodes semantics: `GET` is safe and cacheable; `DELETE`
+is idempotent; `PUT` replaces the full resource. These semantics are load-bearing for
+HTTP caches, CDNs, and browser preflight behaviour.
+
+uni-api:: Operations have no HTTP method. The REST adapter uses `POST` for all
+invocations. `GET` requests are reserved for infrastructure endpoints (`/openapi.json`,
+`/openapi.yaml`, `/health`).
+
+*Why the difference:* HTTP method semantics are meaningful only in a browser/CDN context.
+A CLI command and an MCP tool call have no equivalent of "safe" or "idempotent" — the
+semantics must be documented in the operation description, not encoded in a transport
+verb.
+
+[[diff-responses]]
+=== Response model
+
+OpenAPI:: Responses are a map from HTTP status code to a response schema. Every possible
+status code is modelled explicitly:
+
+[source,yaml]
+----
+responses:
+  "200":
+    content:
+      application/json:
+        schema: { $ref: "#/components/schemas/Report" }
+  "404":
+    content:
+      application/json:
+        schema: { $ref: "#/components/schemas/ProblemDetail" }
+  "422":
+    description: Validation error
+----
+
+uni-api:: An `Operation` has exactly one `OperationResult` (the success type) and a list
+of `OperationError` descriptors. The REST adapter generates response entries for `200`
+(from the result type) and for each error's `httpStatus`. The mapping is explicit in
+the model, not inferred from a status-code map.
+
+`OperationResult` adds two fields that OpenAPI does not have:
+
+[horizontal]
+`streaming()`:: Boolean — tells the REST adapter to use chunked transfer or SSE instead
+of a single response body
+`contentType()`:: Optional override for the `Content-Type` response header
+
+*Why the difference:* OpenAPI is optimised for the rich expressiveness of HTTP status
+codes. uni-api needs to project the same success/failure outcome onto CLI exit codes and
+MCP `isError` flags, so it uses a flatter model that each adapter translates independently.
+
+[[diff-content-negotiation]]
+=== Content negotiation
+
+OpenAPI:: Full content negotiation via `content` maps keyed by media type. The same
+endpoint can return `application/json`, `text/csv`, or `application/pdf` depending on the
+`Accept` request header. Each media type has its own schema.
+
+uni-api:: One `OperationResult` with one optional `contentType`. There is no per-media-type
+schema variation. Format negotiation for CLI output (`--format json|table|csv`) is an
+adapter-level concern not modelled in the definition.
+
+*Why the difference:* Multi-format negotiation is an HTTP-specific capability. CLI output
+format is controlled by flags (`--format`), and MCP always returns JSON — so a
+multi-format result model would only ever be used by the REST adapter.
+
+[[diff-grouping]]
+=== Grouping
+
+OpenAPI:: `tags[]` — flat string labels attached to operations. Used by Swagger UI to
+visually group operations into sections. Tags have no structural meaning in the path
+hierarchy.
+
+uni-api:: `OperationGroup` — an explicit tree of named groups with parent–child nesting.
+Groups have structural meaning in every adapter:
+
+[horizontal]
+CLI::: Sub-command namespaces: `tool admin user list`
+REST::: URL path prefix: `POST /api/operations/admin/user/list`
+MCP::: Tool name prefix: `admin_user_list`
+
+*Why the difference:* A tag is a documentation hint. An operation group is a structural
+element that drives naming and routing across three different transports simultaneously.
+
+[[diff-auth]]
+=== Authentication model
+
+OpenAPI:: Security schemes are declared in `components.securitySchemes` and referenced
+by `security[]` arrays at the document or operation level. Supported types:
+`http` (basic / bearer), `apiKey` (header, query, or cookie), `oauth2`
+(implicit, password, clientCredentials, authorizationCode), `openIdConnect`.
+
+uni-api:: `AuthScheme` is a first-class field on `UniApiDefinition` (default) and
+`Operation` (override). In addition to the schemes OpenAPI supports, uni-api adds:
+
+EnvVarAuth:: Environment variable (`$API_KEY`). Meaningful only for CLI; the REST and
+MCP adapters ignore it. OpenAPI has no CLI concept, so no equivalent exists.
+
+MtlsAuth:: Mutual TLS with a configurable `truststore`. OpenAPI 3.1 references mTLS
+via `x-` extensions or assumes it is handled by the infrastructure; uni-api makes it
+a first-class scheme so the Java service layer can enforce it explicitly.
+
+*Why the difference:* OpenAPI's auth model is complete for HTTP. uni-api must also model
+CLI authentication conventions (env vars, interactive prompts) that have no HTTP
+equivalent.
+
+[[diff-links-callbacks]]
+=== Links and callbacks
+
+OpenAPI:: `links` describe runtime relationships between responses — e.g. "the `id`
+field of this response can be used as the `userId` parameter of the `getUser` operation."
+`callbacks` describe webhook payloads the server will send to the client.
+
+uni-api:: Neither concept exists. Operations are standalone — there is no model for
+inter-operation relationships or server-initiated calls.
+
+*Why the difference:* Links and callbacks are REST-specific ergonomics for API
+discoverability and webhook patterns. Neither maps onto CLI usage or MCP tool calls, so
+uni-api does not include them.
+
+[[diff-streaming]]
+=== Streaming
+
+OpenAPI:: Streaming is modelled as a content type: `text/event-stream` for SSE,
+`application/octet-stream` for binary downloads. The spec does not distinguish between
+a streaming and a non-streaming endpoint structurally — both are just response schemas
+under different media types.
+
+uni-api:: Streaming is a first-class boolean on `OperationResult`. It also introduces
+two streaming parameter types:
+
+[horizontal]
+`StreamIn`::: stdin pipe (CLI) or HTTP request body stream — not expressible in OpenAPI
+parameters
+`StreamOut`::: stdout/stderr (CLI) or chunked HTTP / SSE response body
+
+When `OperationResult.streaming()` is `true`, the REST adapter automatically selects
+SSE or chunked encoding; the MCP adapter selects the Streamable HTTP transport.
+
+*Why the difference:* OpenAPI leaves streaming as an implicit consequence of content type
+choice. uni-api models it explicitly so that CLI and MCP adapters — which have their own
+native streaming mechanisms — can apply the right behaviour automatically.
+
+== Summary
+
+.uni-api vs. OpenAPI at a glance
+[cols="1,2,2", options="header"]
+|===
+| Dimension
+| OpenAPI
+| uni-api
+
+| Purpose
+| Describe a REST API for documentation, code generation, and tooling interoperability
+| Describe an API once and expose it as REST + CLI + MCP simultaneously
+
+| Definition format
+| Static YAML/JSON file — can drift from the implementation
+| Java object graph built at runtime — always in sync
+
+| Transport coverage
+| HTTP / REST only
+| REST + CLI + MCP (JSON-RPC) + Java
+
+| Operation identity
+| HTTP path + method (`GET /users/{id}`)
+| Operation name (`get_user`) — adapters derive path and method
+
+| Parameter locations
+| `in: path|query|header|cookie` + `requestBody`
+| `ParameterSource`: COMMAND, CONTEXT_INJECTED, AUTH — adapters choose the wire format
+
+| HTTP method semantics
+| Explicit per operation (GET, POST, PUT, DELETE, …)
+| Not modelled — REST adapter uses POST for all operations
+
+| Response model
+| Status-code map → per-code schema with content negotiation
+| One `OperationResult` + `OperationError[]` with optional `httpStatus`
+
+| Content negotiation
+| Full: multiple media types per endpoint
+| Single `contentType` per result
+
+| Grouping
+| Flat `tags[]` — documentation only
+| Nested `OperationGroup` tree — structural, drives CLI namespaces and URL prefixes
+
+| Auth model
+| `http`, `apiKey`, `oauth2`, `openIdConnect`
+| Same + `EnvVarAuth` (CLI) + `MtlsAuth`
+
+| Links / callbacks
+| Modelled
+| Not modelled
+
+| Streaming
+| Implicit via media type (`text/event-stream`)
+| Explicit boolean on `OperationResult`; `StreamIn` / `StreamOut` parameter types
+|===
+
+OpenAPI and uni-api share the same foundational vocabulary — JSON Schema types, named
+parameters, error responses, security schemes — but diverge fundamentally in what they
+optimise for.
+OpenAPI is a *language-agnostic contract* for one protocol, designed for maximum
+interoperability across teams and toolchains.
+uni-api is a *runtime-native abstraction* for four protocols at once, designed so that a
+single Java definition never drifts from its generated specs and never requires
+duplication across transports.
+The OpenAPI spec that uni-api's REST adapter generates at `GET /openapi.json` is a
+*projection* of the `UniApiDefinition` — one of several outputs, not the source of truth.

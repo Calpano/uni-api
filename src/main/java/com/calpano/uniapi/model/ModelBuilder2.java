@@ -1,0 +1,291 @@
+package com.calpano.uniapi.model;
+
+import com.calpano.uniapi.model.auth.*;
+import com.calpano.uniapi.model.core.*;
+import com.calpano.uniapi.model.impl.auth.*;
+import com.calpano.uniapi.model.impl.core.*;
+import com.calpano.uniapi.model.impl.param.*;
+import com.calpano.uniapi.model.param.*;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSubTypes;
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import org.jspecify.annotations.Nullable;
+
+import java.util.*;
+
+/**
+ * Fluent DSL for constructing {@link ApiDefinition} object graphs and for
+ * JSON serialization/deserialization via Jackson. Core entry points: {@link #api(String, String)},
+ * {@link #operation(String)}, {@link #group(String)}. For auth builders see {@link AuthBuilder};
+ * for parameter/type builders see {@link ParamBuilder}. Jackson mixins handle {@code @type}
+ * discriminators for all sealed hierarchies.
+ */
+public class ModelBuilder2 {
+
+    // ── JSON ─────────────────────────────────────────────────────────────────
+
+    private static final ObjectMapper MAPPER = buildMapper();
+
+    private static ObjectMapper buildMapper() {
+        ObjectMapper m = new ObjectMapper();
+        m.setSerializationInclusion(JsonInclude.Include.NON_NULL);
+
+        // Polymorphic type resolution via @type discriminator
+        m.addMixIn(ParameterType.class, ParameterTypeMixin.class);
+        m.addMixIn(Parameter.class,     ParameterMixin.class);
+        m.addMixIn(NamedParameter.class,ParameterMixin.class);
+        m.addMixIn(AuthScheme.class,    AuthSchemeMixin.class);
+        m.addMixIn(OAuthFlow.class,     OAuthFlowMixin.class);
+
+        // Non-polymorphic interface → concrete record mappings
+        SimpleModule mod = new SimpleModule();
+        mod.addAbstractTypeMapping(OperationResult.class,  OperationResultImpl.class);
+        mod.addAbstractTypeMapping(OperationError.class,   OperationErrorImpl.class);
+        mod.addAbstractTypeMapping(Operation.class,        OperationImpl.class);
+        mod.addAbstractTypeMapping(OperationGroup.class,   OperationGroupImpl.class);
+        mod.addAbstractTypeMapping(ApiDefinition.class,    ApiDefinitionImpl.class);
+        mod.addAbstractTypeMapping(Callback.class,         CallbackImpl.class);
+        mod.addAbstractTypeMapping(Resource.class,         ResourceImpl.class);
+        mod.addAbstractTypeMapping(Prompt.class,           PromptImpl.class);
+        mod.addAbstractTypeMapping(PromptArgument.class,   PromptArgumentImpl.class);
+        mod.addAbstractTypeMapping(SamplingConfig.class,      SamplingConfigImpl.class);
+        mod.addAbstractTypeMapping(LocalRedirectConfig.class,  LocalRedirectConfigImpl.class);
+        m.registerModule(mod);
+        return m;
+    }
+
+    public static String toJson(Object model) {
+        try { return MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(model); }
+        catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    public static <T> T fromJson(String json, Class<T> type) {
+        try { return MAPPER.readValue(json, type); }
+        catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    // ── Core factories ────────────────────────────────────────────────────────
+
+    public static OperationResultBuilder result(ParameterType type)                  { return new OperationResultBuilder(type); }
+    public static OperationErrorBuilder  error(String code, String message)          { return new OperationErrorBuilder(code, message); }
+    public static OperationBuilder       operation(String name)                      { return new OperationBuilder(name); }
+    public static OperationGroupBuilder  group(String name)                          { return new OperationGroupBuilder(name); }
+    public static ApiDefinitionBuilder   api(String name, String version)            { return new ApiDefinitionBuilder(name, version); }
+    public static CallbackBuilder        callback(String name, String urlExpression, Operation payload) {
+        return new CallbackBuilder(name, urlExpression, payload);
+    }
+    public static ResourceBuilder        resource(String name)                       { return new ResourceBuilder(name); }
+    public static PromptBuilder          prompt(String name)                         { return new PromptBuilder(name); }
+    public static PromptArgumentBuilder  promptArg(String name)                      { return new PromptArgumentBuilder(name); }
+    public static SamplingConfigBuilder  samplingConfig()                            { return new SamplingConfigBuilder(); }
+
+    // ── Core builders ─────────────────────────────────────────────────────────
+
+    public static final class OperationResultBuilder {
+        private final ParameterType  type;
+        private @Nullable String     contentType            = null;
+        private List<String>         acceptableContentTypes = new ArrayList<>();
+        private boolean              streaming              = false;
+
+        private OperationResultBuilder(ParameterType type) { this.type = type; }
+        public OperationResultBuilder contentType(String v)             { contentType = v;               return this; }
+        public OperationResultBuilder acceptableContentType(String v)   { acceptableContentTypes.add(v); return this; }
+        public OperationResultBuilder streaming(boolean v)              { streaming   = v;               return this; }
+        public OperationResult build() {
+            return new OperationResultImpl(type, contentType, List.copyOf(acceptableContentTypes), streaming);
+        }
+    }
+
+    public static final class OperationErrorBuilder {
+        private final String            code;
+        private final String            message;
+        private @Nullable Integer       httpStatus = null;
+        private @Nullable Integer       exitCode   = null;
+        private @Nullable ErrorCategory category   = null;
+
+        private OperationErrorBuilder(String code, String message) { this.code = code; this.message = message; }
+        public OperationErrorBuilder httpStatus(int v)         { httpStatus = v; return this; }
+        public OperationErrorBuilder exitCode(int v)           { exitCode   = v; return this; }
+        public OperationErrorBuilder category(ErrorCategory v) { category   = v; return this; }
+        public OperationError build() {
+            return new OperationErrorImpl(code, message, httpStatus, exitCode, category);
+        }
+    }
+
+    public static final class OperationBuilder {
+        private final String              name;
+        private @Nullable String          description = null;
+        private List<Parameter>           params      = new ArrayList<>();
+        private @Nullable OperationResult result      = null;
+        private List<OperationError>      errors      = new ArrayList<>();
+        private @Nullable AuthScheme      auth        = null;
+        private @Nullable HttpMethod      httpMethod  = null;
+        private List<Callback>            callbacks   = new ArrayList<>();
+
+        private OperationBuilder(String name) { this.name = name; }
+        public OperationBuilder description(String v)      { description = v; return this; }
+        public OperationBuilder param(Parameter v)         { params.add(v);   return this; }
+        public OperationBuilder result(OperationResult v)  { result      = v; return this; }
+        public OperationBuilder error(OperationError v)    { errors.add(v);   return this; }
+        public OperationBuilder auth(AuthScheme v)         { auth        = v; return this; }
+        public OperationBuilder httpMethod(HttpMethod v)   { httpMethod  = v; return this; }
+        public OperationBuilder callback(Callback v)       { callbacks.add(v); return this; }
+        public Operation build() {
+            return new OperationImpl(name, description, List.copyOf(params), result,
+                    List.copyOf(errors), auth, httpMethod, List.copyOf(callbacks));
+        }
+    }
+
+    public static final class OperationGroupBuilder {
+        private final String         name;
+        private @Nullable String     description = null;
+        private List<Operation>      operations  = new ArrayList<>();
+        private List<OperationGroup> nested      = new ArrayList<>();
+
+        private OperationGroupBuilder(String name) { this.name = name; }
+        public OperationGroupBuilder description(String v)     { description = v;   return this; }
+        public OperationGroupBuilder operation(Operation v)    { operations.add(v); return this; }
+        public OperationGroupBuilder nested(OperationGroup v)  { nested.add(v);     return this; }
+        public OperationGroup build() {
+            return new OperationGroupImpl(name, description, List.copyOf(operations), List.copyOf(nested));
+        }
+    }
+
+    public static final class ApiDefinitionBuilder {
+        private final String         name;
+        private final String         version;
+        private @Nullable String     description = null;
+        private List<Operation>      operations  = new ArrayList<>();
+        private List<OperationGroup> groups      = new ArrayList<>();
+        private List<AuthScheme>     auth        = new ArrayList<>();
+        private List<Resource>       resources   = new ArrayList<>();
+        private List<Prompt>         prompts     = new ArrayList<>();
+
+        private ApiDefinitionBuilder(String name, String version) { this.name = name; this.version = version; }
+        public ApiDefinitionBuilder description(String v)   { description = v;      return this; }
+        public ApiDefinitionBuilder operation(Operation v)  { operations.add(v);    return this; }
+        public ApiDefinitionBuilder group(OperationGroup v) { groups.add(v);        return this; }
+        public ApiDefinitionBuilder auth(AuthScheme v)      { auth.add(v);          return this; }
+        public ApiDefinitionBuilder resource(Resource v)    { resources.add(v);     return this; }
+        public ApiDefinitionBuilder prompt(Prompt v)        { prompts.add(v);       return this; }
+        public ApiDefinition build() {
+            return new ApiDefinitionImpl(name, version, description,
+                    List.copyOf(operations), List.copyOf(groups), List.copyOf(auth),
+                    List.copyOf(resources), List.copyOf(prompts));
+        }
+    }
+
+    public static final class CallbackBuilder {
+        private final String     name;
+        private final String     urlExpression;
+        private final Operation  payload;
+        private @Nullable String description = null;
+
+        private CallbackBuilder(String name, String urlExpression, Operation payload) {
+            this.name = name; this.urlExpression = urlExpression; this.payload = payload;
+        }
+        public CallbackBuilder description(String v) { description = v; return this; }
+        public Callback build() { return new CallbackImpl(name, description, urlExpression, payload); }
+    }
+
+    public static final class ResourceBuilder {
+        private final String     name;
+        private @Nullable String description = null;
+        private @Nullable String uri         = null;
+        private @Nullable String uriTemplate = null;
+        private @Nullable String mimeType    = null;
+
+        private ResourceBuilder(String name) { this.name = name; }
+        public ResourceBuilder description(String v) { description = v; return this; }
+        public ResourceBuilder uri(String v)         { uri         = v; return this; }
+        public ResourceBuilder uriTemplate(String v) { uriTemplate = v; return this; }
+        public ResourceBuilder mimeType(String v)    { mimeType    = v; return this; }
+        public Resource build() { return new ResourceImpl(name, description, uri, uriTemplate, mimeType); }
+    }
+
+    public static final class PromptArgumentBuilder {
+        private final String     name;
+        private @Nullable String description = null;
+        private boolean          required    = false;
+
+        private PromptArgumentBuilder(String name) { this.name = name; }
+        public PromptArgumentBuilder description(String v) { description = v; return this; }
+        public PromptArgumentBuilder required(boolean v)   { required    = v; return this; }
+        public PromptArgument build() { return new PromptArgumentImpl(name, description, required); }
+    }
+
+    public static final class PromptBuilder {
+        private final String         name;
+        private @Nullable String     description = null;
+        private List<PromptArgument> arguments   = new ArrayList<>();
+
+        private PromptBuilder(String name) { this.name = name; }
+        public PromptBuilder description(String v)    { description = v;    return this; }
+        public PromptBuilder arg(PromptArgument v)    { arguments.add(v);   return this; }
+        public Prompt build() { return new PromptImpl(name, description, List.copyOf(arguments)); }
+    }
+
+    public static final class SamplingConfigBuilder {
+        private @Nullable Double  costPriority          = null;
+        private @Nullable Double  speedPriority         = null;
+        private @Nullable Double  intelligencePriority  = null;
+        private @Nullable Integer maxTokens             = null;
+        private @Nullable String  systemPrompt          = null;
+        private IncludeContext    includeContext         = IncludeContext.NONE;
+
+        public SamplingConfigBuilder costPriority(double v)         { costPriority         = v; return this; }
+        public SamplingConfigBuilder speedPriority(double v)        { speedPriority        = v; return this; }
+        public SamplingConfigBuilder intelligencePriority(double v) { intelligencePriority = v; return this; }
+        public SamplingConfigBuilder maxTokens(int v)               { maxTokens            = v; return this; }
+        public SamplingConfigBuilder systemPrompt(String v)         { systemPrompt         = v; return this; }
+        public SamplingConfigBuilder includeContext(IncludeContext v){ includeContext        = v; return this; }
+        public SamplingConfig build() {
+            return new SamplingConfigImpl(costPriority, speedPriority, intelligencePriority,
+                    maxTokens, systemPrompt, includeContext);
+        }
+    }
+
+    // ── Jackson mixins ────────────────────────────────────────────────────────
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "@type")
+    @JsonSubTypes({
+        @JsonSubTypes.Type(value = StringTypeImpl.class,    name = "string"),
+        @JsonSubTypes.Type(value = SecretTypeImpl.class,    name = "secret"),
+        @JsonSubTypes.Type(value = NumberTypeImpl.class,    name = "number"),
+        @JsonSubTypes.Type(value = IntegerTypeImpl.class,   name = "integer"),
+        @JsonSubTypes.Type(value = BooleanTypeImpl.class,   name = "boolean"),
+        @JsonSubTypes.Type(value = ArrayTypeImpl.class,     name = "array"),
+        @JsonSubTypes.Type(value = ObjectTypeImpl.class,    name = "object"),
+        @JsonSubTypes.Type(value = BlobTypeImpl.class,      name = "blob"),
+        @JsonSubTypes.Type(value = StreamInTypeImpl.class,  name = "streamIn"),
+        @JsonSubTypes.Type(value = StreamOutTypeImpl.class, name = "streamOut")
+    })
+    private interface ParameterTypeMixin {}
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "@type")
+    @JsonSubTypes({
+        @JsonSubTypes.Type(value = FlagImpl.class,           name = "flag"),
+        @JsonSubTypes.Type(value = SingleParamImpl.class,    name = "single"),
+        @JsonSubTypes.Type(value = ListParamImpl.class,      name = "list"),
+        @JsonSubTypes.Type(value = PositionalParamImpl.class,name = "positional")
+    })
+    private interface ParameterMixin {}
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "@type")
+    @JsonSubTypes({
+        @JsonSubTypes.Type(value = BearerAuthImpl.class,  name = "bearer"),
+        @JsonSubTypes.Type(value = ApiKeyAuthImpl.class,  name = "apiKey"),
+        @JsonSubTypes.Type(value = OAuthAuthImpl.class,   name = "oauth"),
+        @JsonSubTypes.Type(value = EnvVarAuthImpl.class,  name = "envVar"),
+        @JsonSubTypes.Type(value = MTLSAuthImpl.class,    name = "mtls")
+    })
+    private interface AuthSchemeMixin {}
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "@type")
+    @JsonSubTypes({
+        @JsonSubTypes.Type(value = OAuthFlowImpl.class, name = "oauthFlow")
+    })
+    private interface OAuthFlowMixin {}
+}

@@ -1,0 +1,859 @@
+= Cross-Model API Mapping
+:toc: left
+:toc-title: Contents
+:toclevels: 2
+:sectnums:
+:icons: font
+:source-highlighter: highlight.js
+
+This document maps every distinct feature of the REST, CLI, and MCP API models to their
+equivalents in the other two models.
+One row per feature per source model.
+A ✅ cell means the concept maps identically (1:1).
+Other cells explain how to translate the concept — or why no equivalent exists.
+
+The column order is always **→ REST | → CLI | → MCP**, regardless of source model.
+
+== REST Features
+
+[cols="2,2,2,2", options="header"]
+|===
+| REST Feature | → REST | → CLI | → MCP
+
+| HTTP method (GET / POST / PUT / PATCH / DELETE)
+| ✅
+| Subcommand verb: `list` (GET), `create` (POST), `update` (PUT/PATCH), `delete` (DELETE)
+| Tool name verb prefix: `get_`, `create_`, `update_`, `delete_`
+
+| Safe / idempotent method (GET, HEAD)
+| ✅
+| Subcommand that has no side effects and can be retried freely
+| Tool where description says "read-only" / "safe to retry"; no MCP enforcement
+
+| URL path (`/v2/users/{id}/reports`)
+| ✅
+| Command hierarchy: `mycli users reports --user-id 42`
+| Tool name with namespace: `users_reports_get`; `id` becomes `arguments.id`
+
+| Path parameter (`{id}`)
+| ✅
+| Positional argument (e.g. `<user-id>`) or `--id` option
+| Named property in `arguments`: `arguments.id`
+
+| Query parameter (`?year=2024`)
+| ✅
+| `--year 2024` named option
+| Named property in `arguments`: `arguments.year`
+
+| Boolean query flag (`?verbose=true`)
+| ✅
+| `--verbose` flag (presence = true)
+| `arguments.verbose: boolean`
+
+| Repeated query parameter (`?tag=a&tag=b`)
+| ✅
+| `--tag a --tag b` (repeated option)
+| `arguments.tags: ["a","b"]` (array)
+
+| Request body (JSON)
+| ✅
+| Multiple `--field value` options or structured JSON via stdin
+| `arguments` object (all fields flattened or nested as `object` type)
+
+| Request body (binary / multipart)
+| ✅
+| stdin (pipe) or `--file <path>`; shell handles encoding
+| Base64-encoded string in `arguments.data`, or resource URI passed as argument
+
+| Header parameter (custom `X-Tenant-Id`)
+| ✅
+| `MY_CLI_TENANT=org-42` env var or `--header X-Tenant-Id:org-42`
+| Server-side env var; never in `arguments`
+
+| `Content-Type` (request)
+| ✅
+| Implicit (determined by how input is provided: stdin vs. flag)
+| Always JSON; MCP normalises input to a typed schema — no content-type needed
+
+| `Accept` / content negotiation
+| ✅
+| `--format json\|csv\|table` output flag; defaults to human-readable table
+| `arguments.format` enum property; result always in `content[]` array
+
+| Cookie (session / ambient value)
+| ✅
+| `MYAPP_SESSION` env var (COOKIE_ENV_VAR pattern)
+| Server-side env var; no session concept at the tool call level
+
+| Bearer token auth
+| ✅
+| `MYAPP_TOKEN` env var; passed by client lib as `Authorization: Bearer`
+| stdio: env var in server process config; HTTP: OAuth 2.1 Bearer token
+
+| API key auth
+| ✅
+| `MYAPP_API_KEY` env var or `--api-key` flag (only over TLS)
+| Server-side env var; client provides as env in MCP server config
+
+| OAuth 2.0 Authorization Code + PKCE
+| ✅
+| `mycli login` opens browser; local callback server captures code
+| OAuth 2.1 Authorization Code + PKCE for HTTP transport
+
+| OAuth 2.0 Client Credentials
+| ✅
+| Service account: token read from env var in CI
+| OAuth 2.1 Client Credentials for HTTP transport
+
+| OAuth 2.0 Device Code
+| ✅
+| `mycli login` device flow: print short code + URL, poll token endpoint
+| Not in MCP spec; no equivalent for HTTP transport
+
+| HTTP Basic auth
+| ✅
+| `--user alice:pass` flag or `~/.netrc` entry
+| No equivalent; use Bearer or env var instead
+
+| mTLS (Mutual TLS)
+| ✅
+| `--cert client.pem --key client.key` flags; TLS handled by runtime
+| No equivalent in MCP; stdio uses process isolation instead
+
+| HMAC request signing
+| ✅
+| Computed by CLI HTTP client library; transparent to the user
+| No equivalent; use OAuth 2.1
+
+| 2xx success status
+| ✅
+| Exit code 0
+| `isError: false`
+
+| 4xx client error status
+| ✅
+| Exit code 2 (usage / input error); error description on stderr
+| `isError: true` with error text in `content[].text`
+
+| 5xx server error status
+| ✅
+| Exit code 1 (runtime error); error description on stderr
+| `isError: true` with error text in `content[].text`
+
+| 404 Not Found
+| ✅
+| Exit 1 + message "Resource not found" on stderr
+| `isError: true`, text: "Error [NOT_FOUND]: ..."
+
+| 409 Conflict
+| ✅
+| Exit 1 + message "Conflict: ..." on stderr
+| `isError: true`, text: "Error [CONFLICT]: ..."
+
+| 429 Too Many Requests + `Retry-After`
+| ✅
+| Exit 1 + "Rate limit exceeded; retry in N seconds" on stderr
+| `isError: true`, text includes retry guidance; LLM may retry
+
+| RFC 9457 Problem Details body
+| ✅
+| Parsed by CLI client; `title` + `detail` printed to stderr
+| `isError: true`, `content[].text` contains human-readable summary
+
+| Response body (JSON / text)
+| ✅
+| stdout (formatted per `--format` flag)
+| `content[].text`
+
+| Response body (binary / image)
+| ✅
+| stdout raw bytes or `--output-file <path>`
+| `content[].image` (base64) or `content[].resource` (blob)
+
+| `Location` header (201 Created)
+| ✅
+| Print new resource ID or URL to stdout
+| Include URI in `content[].text`; no native redirect concept
+
+| ETag / conditional request (`If-Match`)
+| ✅
+| No equivalent; CLI client may cache and pass ETag on retry
+| No equivalent
+
+| Cache-Control / `max-age`
+| ✅
+| No equivalent; re-invoke the command to refresh
+| No equivalent; tool is always called fresh
+
+| `Link` header pagination (`rel="next"`)
+| ✅
+| `--page <n>` / `--cursor <token>` flags; user or script iterates
+| `arguments.cursor`; LLM calls tool again with next cursor
+
+| `X-RateLimit-Remaining`
+| ✅
+| No equivalent; CLI exits with error when limit hit
+| Return in `content[].text`; LLM should respect
+
+| Streaming SSE (`text/event-stream`)
+| ✅
+| stdout line-by-line (NDJSON); stderr for progress
+| `notifications/progress` events + final tool result
+
+| Chunked transfer encoding
+| ✅
+| stdout streaming (buffered line writes)
+| `notifications/progress` events
+
+| WebSocket upgrade
+| ✅
+| Persistent subprocess with stdin/stdout loop
+| Not supported; no full-duplex MCP concept
+
+| HTTP Range request (partial content)
+| ✅
+| `--offset <bytes> --limit <bytes>` flags; client reassembles
+| `arguments.offset` / `arguments.limit`; no byte-range concept
+
+| 202 Accepted + polling
+| ✅
+| `--wait` flag blocks and polls; without `--wait`, prints job ID and exits
+| LLM calls tool again with job ID until status is `completed`
+
+| Webhook / server callback
+| ✅
+| No equivalent (CLI is client-initiated only)
+| Not supported; LLM must poll
+
+| HATEOAS (`_links`)
+| ✅
+| No equivalent
+| Encode link URIs in `content[].text`; LLM interprets and follows
+
+| API versioning (URL path `/v2/`)
+| ✅
+| `--api-version` flag or `MYAPP_API_VERSION` env var
+| Tool naming convention (`v2_get_report`) or separate server instance
+
+| API versioning (`X-Api-Version` header)
+| ✅
+| `MYAPP_API_VERSION` env var
+| Server-side env var or separate server deployment
+
+| OpenAPI spec (machine-readable contract)
+| ✅
+| `--help` text + man page (human-readable equivalent)
+| `tools/list` response (tool names + descriptions + inputSchema)
+
+| CORS (`Access-Control-Allow-Origin`)
+| ✅
+| Not applicable (no browser context)
+| Not applicable
+
+|===
+
+== CLI Features
+
+[cols="2,2,2,2", options="header"]
+|===
+| CLI Feature | → REST | → CLI | → MCP
+
+| Program name (`mycli`)
+| Base URL host (`api.example.com`)
+| ✅
+| MCP server `name` in server info
+
+| Command (`mycli users`)
+| URL path prefix (`/users`)
+| ✅
+| Tool name namespace prefix (`users_`)
+
+| Subcommand (`mycli users list`)
+| URL path + HTTP method (`GET /users`)
+| ✅
+| Tool name (`users_list`)
+
+| Command alias (`git ci` → `git commit`)
+| Alternative URL or HTTP redirect
+| ✅
+| Additional tool with alias name pointing to same logic
+
+| Default command (program = single operation)
+| Default route (`GET /` or single-path API)
+| ✅
+| Single tool per server (valid but unusual)
+
+| Long option (`--year 2024`)
+| Query parameter (`?year=2024`) or body field
+| ✅
+| `arguments.year: integer`
+
+| Short option (`-y 2024`)
+| Same as the long option equivalent
+| ✅
+| No equivalent; short aliases have no MCP representation
+
+| Combinable flags (`-xvf`)
+| Multiple boolean query params
+| ✅
+| Multiple boolean arguments; no combined form
+
+| Boolean flag (`--verbose`)
+| `?verbose=true` or body field `"verbose": true`
+| ✅
+| `arguments.verbose: boolean`
+
+| Negation flag (`--no-color`)
+| `?color=false`
+| ✅
+| `arguments.color: false`
+
+| Repeated option (`--tag a --tag b`)
+| Repeated query param (`?tag=a&tag=b`) or body array
+| ✅
+| `arguments.tags: ["a","b"]`
+
+| Comma-separated list (`--tags a,b,c`)
+| `?tags=a,b,c` (server splits) or body array
+| ✅
+| `arguments.tags: ["a","b","c"]`
+
+| Enum option (`--format json\|csv`)
+| Enum query param or body field with `enum` in schema
+| ✅
+| `arguments.format` with `"enum": ["json","csv"]` in inputSchema
+
+| Required option
+| Required query param or required body field
+| ✅
+| Property listed in inputSchema `required` array
+
+| Optional option with default
+| Optional query param with server default
+| ✅
+| Not in inputSchema `required`; `default` value in schema
+
+| Single positional argument (`<file>`)
+| Path parameter (`/{file}`)
+| ✅
+| Named `arguments` property (e.g. `arguments.file`)
+
+| Multiple ordered positionals (`<src> <dest>`)
+| Multiple path parameters (`/{src}/{dest}`)
+| ✅
+| Multiple named `arguments` properties
+
+| Variadic last positional (`<file>...`)
+| Array body field or repeated path segment
+| ✅
+| `arguments.files: array`
+
+| Optional positional (`[<directory>]`)
+| Optional path segment or query param
+| ✅
+| Not in inputSchema `required`
+
+| stdin (data pipe)
+| Request body (`application/octet-stream` or JSON)
+| ✅
+| Base64-encoded string in `arguments.data`, or resource URI
+
+| stdin password (no echo)
+| `Authorization: Bearer` header value
+| ✅
+| Server-side env var; LLM must never handle raw passwords
+
+| `MYAPP_TOKEN` env var (auth)
+| `Authorization: Bearer <token>` header
+| ✅
+| Env var set in MCP server config; never in `arguments`
+
+| `MYAPP_URL` env var (base URL)
+| Server `url` in OpenAPI `servers[]`
+| ✅
+| MCP server `command` / `url` in client config
+
+| `CI=true` env var
+| No REST equivalent
+| ✅
+| No equivalent; MCP clients are always non-interactive
+
+| `NO_COLOR=1` env var
+| No REST equivalent
+| ✅
+| No equivalent; MCP has no terminal output
+
+| `DEBUG=1` env var
+| No REST equivalent
+| ✅
+| `logging/setLevel` → `debug`
+
+| Config file (`~/.config/mycli/config.toml`)
+| Client-side only; no server concept
+| ✅
+| Client-side only; MCP server config is in the client's `mcpServers` definition
+
+| Profile / named context (`--profile staging`)
+| No REST equivalent (the server URL differs per profile)
+| ✅
+| No equivalent; use separate MCP server instances per environment
+
+| Interactive text prompt
+| Not applicable (REST is non-interactive)
+| ✅
+| Not applicable; LLM supplies all inputs as arguments
+
+| Password prompt (no echo)
+| Not applicable
+| ✅
+| Server-side env var; LLM must not handle secrets
+
+| Confirmation prompt (`[y/N]`)
+| Not applicable
+| ✅
+| LLM decides autonomously; no interactive confirmation
+
+| Selection menu (arrow key)
+| Not applicable
+| ✅
+| `enum` in inputSchema; LLM picks a valid value
+
+| stdout (primary data output)
+| Response body
+| ✅
+| `content[].text` (or `.image` / `.resource`)
+
+| `--format json` output
+| `Accept: application/json` / `Content-Type: application/json` response
+| ✅
+| `content[].text` containing JSON string
+
+| `--format csv` output
+| `Accept: text/csv` response
+| ✅
+| `content[].text` containing CSV string; no dedicated MCP type
+
+| `--format table` (human-readable)
+| No equivalent (REST is not terminal-aware)
+| ✅
+| No equivalent; MCP result is always machine-readable
+
+| `--quiet` / `-q` (minimal output)
+| No equivalent
+| ✅
+| No equivalent; return minimal content in `content[].text`
+
+| `--output-file <path>`
+| No equivalent (REST returns body in-band)
+| ✅
+| `content[].resource` with `uri` pointing to a file path
+
+| stdout streaming (NDJSON / line-by-line)
+| SSE (`text/event-stream`) or chunked transfer
+| ✅
+| `notifications/progress` events + final result
+
+| stderr (errors and warnings)
+| Error response body (4xx/5xx)
+| ✅
+| `content[].text` with `isError: true`
+
+| stderr warning (non-fatal)
+| Response header warning or body annotation
+| ✅
+| Additional `content[].text` item in a successful result
+
+| stderr progress (`45%`)
+| SSE progress event or `notifications/progress` equivalent
+| ✅
+| `notifications/progress` with `progress` + `total`
+
+| stderr debug (`[DEBUG] …`)
+| No equivalent in the HTTP response
+| ✅
+| `notifications/message` with level `debug`
+
+| exit 0 (success)
+| 2xx status code
+| ✅
+| `isError: false`
+
+| exit 1 (runtime / server error)
+| 5xx status code
+| ✅
+| `isError: true`
+
+| exit 2 (usage / bad arguments)
+| 400 / 422 status code
+| ✅
+| `-32602 Invalid params` (if caught at framing level) or `isError: true`
+
+| exit 3+ (domain-specific error)
+| Specific 4xx/5xx status code
+| ✅
+| `isError: true` with error code in text
+
+| exit 130 (SIGINT / Ctrl+C)
+| Client abort (connection closed)
+| ✅
+| Client cancels the HTTP request; no MCP-level cancel primitive
+
+| ANSI colors in output
+| Not applicable
+| ✅
+| Not applicable
+
+| TTY detection (`isatty`)
+| Not applicable
+| ✅
+| Not applicable; MCP clients are always non-interactive
+
+| Shell completion (tab completion)
+| OpenAPI spec used by Swagger UI for parameter hints
+| ✅
+| `tools/list` + `inputSchema.enum` values for argument completion
+
+| `--help` output
+| OpenAPI spec (machine-readable equivalent)
+| ✅
+| `tools/list` + `tool.description` + `inputSchema`
+
+| Man page
+| No equivalent
+| ✅
+| No equivalent
+
+| SIGPIPE (pipe broken)
+| Connection closed by client
+| ✅
+| No equivalent
+
+| Token login (`mycli login` → store token)
+| OAuth token exchange; store as cookie or Bearer
+| ✅
+| Token stored in MCP client config as env var
+
+| OAuth browser login flow
+| OAuth 2.0 Authorization Code
+| ✅
+| OAuth 2.1 Authorization Code + PKCE (HTTP transport)
+
+| Device code login flow
+| OAuth 2.0 Device Code
+| ✅
+| Not in MCP spec; no equivalent
+
+| OS keychain credential storage
+| Not applicable (server-side concept)
+| ✅
+| Client-side only; no MCP equivalent
+
+| `~/.netrc` credential file
+| Not applicable
+| ✅
+| Not applicable
+
+|===
+
+== MCP Features
+
+[cols="2,2,2,2", options="header"]
+|===
+| MCP Feature | → REST | → CLI | → MCP
+
+| JSON-RPC 2.0 request envelope
+| HTTP request (method + path + headers + body)
+| Command invocation (`mycli <cmd> [args]`)
+| ✅
+
+| `id` (request correlation)
+| `X-Request-Id` request header
+| No equivalent (processes are sequential by default)
+| ✅
+
+| Notification (no `id`, no response)
+| Webhook POST from server to client
+| Background process writing to a FIFO / named pipe
+| ✅
+
+| `initialize` / `initialized` handshake
+| Not applicable (HTTP is stateless)
+| Not applicable (CLI is one-shot)
+| ✅
+
+| `ping` liveness check
+| `GET /health` or `HEAD /`
+| No equivalent
+| ✅
+
+| Tool name (`get_report`)
+| `operationId` + HTTP method + path (`GET /reports/{id}`)
+| Command name (`mycli reports get`)
+| ✅
+
+| Tool description
+| OpenAPI `operation.description`
+| `--help` description text
+| ✅
+
+| `inputSchema` (JSON Schema for arguments)
+| OpenAPI parameter schemas + request body schema
+| Option definitions in `--help` with types and constraints
+| ✅
+
+| `inputSchema.required[]`
+| Required query params or required body fields
+| Required positional arguments or required options
+| ✅
+
+| `inputSchema.enum`
+| Enum constraint on param or body field
+| `--option val1\|val2\|val3` with tab completion
+| ✅
+
+| `inputSchema.minimum` / `maximum`
+| Numeric range constraint in OpenAPI schema
+| Input validation on option parse; error message on violation
+| ✅
+
+| `inputSchema.pattern`
+| Regex constraint in OpenAPI schema
+| Input validation on option parse
+| ✅
+
+| `inputSchema.format` (date, email, uri)
+| OpenAPI `format` annotation on string schema
+| Input validation; tool-specific
+| ✅
+
+| `inputSchema.default`
+| Default value in OpenAPI schema
+| Default value shown in `--help`; applied when option omitted
+| ✅
+
+| `arguments.string`
+| Query parameter or JSON body string field
+| `--option value`
+| ✅
+
+| `arguments.integer`
+| Query parameter (`?year=2024`) or body integer field
+| `--option 2024`
+| ✅
+
+| `arguments.number` (float)
+| Query parameter or body float field
+| `--option 0.5`
+| ✅
+
+| `arguments.boolean`
+| `?flag=true` or body boolean field
+| `--flag` / `--no-flag`
+| ✅
+
+| `arguments.array`
+| Repeated query param or body array field
+| `--option a --option b` or `--option a,b`
+| ✅
+
+| `arguments.object`
+| JSON body nested object field
+| Multiple prefixed flags (`--meta.key=val`) or JSON string option
+| ✅
+
+| `arguments.null` (nullable)
+| Nullable param or body field (`nullable: true`)
+| Optional option that is absent (treated as null)
+| ✅
+
+| `_meta.progressToken`
+| `X-Request-Id` used when polling a 202 job
+| No equivalent; progress sent directly to stderr
+| ✅
+
+| `content[].text`
+| Response body (`text/plain` or `application/json`)
+| stdout
+| ✅
+
+| `content[].image` (base64)
+| Response body (`image/png` etc.)
+| stdout (raw bytes) or `--output-file <path>`
+| ✅
+
+| `content[].resource` (embedded resource)
+| Response body with `Content-Location` header
+| stdout or `--output-file <path>`
+| ✅
+
+| Multiple content items in one result
+| Multipart response body or multiple headers + body
+| Multiple lines on stdout / separate stdout and stderr
+| ✅
+
+| `isError: false`
+| 2xx HTTP status code
+| Exit code 0
+| ✅
+
+| `isError: true`
+| 4xx / 5xx HTTP status code
+| Exit code 1 or 2; error text on stderr
+| ✅
+
+| Protocol error `-32700` (parse error)
+| 400 Bad Request (malformed body)
+| Exit 2 with "malformed command" message
+| ✅
+
+| Protocol error `-32601` (method not found)
+| 404 Not Found or 405 Method Not Allowed
+| Exit 127 (command not found) or exit 2
+| ✅
+
+| Protocol error `-32602` (invalid params)
+| 422 Unprocessable Content
+| Exit 2 (usage error); missing/invalid flags
+| ✅
+
+| Protocol error `-32603` (internal error)
+| 500 Internal Server Error
+| Exit 1 (runtime error)
+| ✅
+
+| `notifications/progress`
+| SSE event stream (`text/event-stream`) or 202 + polling
+| stderr progress line (overwritten with `\r`)
+| ✅
+
+| `resources/list`
+| `GET /resources` → array of resource objects
+| `mycli resources list`
+| ✅
+
+| `resources/read` (text content)
+| `GET /resources/{uri}` → `text/plain` or `application/json`
+| `mycli resources get <uri>`
+| ✅
+
+| `resources/read` (binary content)
+| `GET /resources/{uri}` → `application/octet-stream`
+| `mycli resources download <uri> --output-file <path>`
+| ✅
+
+| `resources/subscribe` (change watch)
+| `GET /resources/{uri}/events` (SSE) or webhook registration
+| `mycli resources watch <uri> --follow`
+| ✅
+
+| Resource URI template (`file:///{path}`)
+| OpenAPI path template (`/files/{path}`)
+| Positional argument pattern (`<path>`)
+| ✅
+
+| `prompts/list`
+| `GET /prompts`
+| `mycli prompts list`
+| ✅
+
+| `prompts/get` (fill template)
+| `GET /prompts/{name}?arg=val`
+| `mycli prompts get <name> --arg val`
+| ✅
+
+| Prompt argument (named, typed)
+| Query parameter for the prompt template
+| `--arg value` option
+| ✅
+
+| `tools/list_changed` notification
+| No equivalent; client must poll or re-fetch OpenAPI spec
+| No equivalent; re-run `--help` to see current commands
+| ✅
+
+| `resources/updated` notification
+| SSE event for resource change
+| `--follow` flag tailing output
+| ✅
+
+| Capabilities negotiation (`initialize`)
+| Not applicable; OpenAPI statically describes all capabilities
+| Not applicable; `--help` shows all capabilities
+| ✅
+
+| stdio transport (child process)
+| Not applicable
+| Process stdin / stdout of the CLI program
+| ✅
+
+| HTTP Streamable MCP transport
+| ✅ (standard HTTP POST + optional SSE GET)
+| Not applicable (CLI is one-shot, not a persistent server)
+| ✅
+
+| `Mcp-Session-Id` header (stateful session)
+| `Set-Cookie: session=<id>` / `X-Session-Id`
+| No equivalent
+| ✅
+
+| SSE resumption (`Last-Event-ID`)
+| ✅ (standard SSE resume header)
+| No equivalent
+| ✅
+
+| MCP OAuth 2.1 Bearer (HTTP transport)
+| ✅
+| `MYAPP_TOKEN` env var; CLI adds `Authorization: Bearer`
+| ✅
+
+| MCP OAuth `/.well-known/oauth-authorization-server`
+| ✅ (RFC 8414 standard discovery)
+| No equivalent; CLI uses static token endpoint in config
+| ✅
+
+| OAuth scope gating per tool
+| OAuth scope gating per operation / endpoint
+| No equivalent; env var tokens are all-or-nothing
+| ✅
+
+| stdio credential (env var in server config)
+| Not applicable
+| `MYAPP_TOKEN` env var set in shell session
+| ✅
+
+| `sampling/createMessage` (server → client LLM call)
+| No equivalent
+| No equivalent
+| ✅
+
+| `modelPreferences` (cost / speed / intelligence)
+| No equivalent
+| No equivalent
+| ✅
+
+| `includeContext` in sampling
+| No equivalent
+| No equivalent
+| ✅
+
+| `roots/list` (filesystem roots)
+| No equivalent
+| Implicit: the working directory and file access restrictions
+| ✅
+
+| Filesystem root constraint (access control)
+| No equivalent (REST is URL-addressed, not path-addressed)
+| `chroot` / restricted `--base-dir` flag
+| ✅
+
+| `logging/setLevel`
+| No equivalent (REST has no log-level protocol)
+| `--log-level debug` flag or `DEBUG=1` env var
+| ✅
+
+| `notifications/message` (server log event)
+| No equivalent (REST has no server→client log push)
+| stderr output from the program
+| ✅
+
+|===

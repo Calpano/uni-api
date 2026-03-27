@@ -11,6 +11,8 @@ a *REST server*, a *CLI tool*, and an *MCP server*, all backed by a single `IExe
   IExecutor ──► UniApiDefinition   (operations, params, types, auth, errors)
      │
      ├──► REST adapter      POST /api/operations/{name}
+     │                       GET  /openapi.json  ◄─ spec auto-generated
+     │                       GET  /openapi.yaml  ◄─ from the live definition
      ├──► CLI  adapter      $ tool <group> <op> --param value
      └──► MCP  adapter      stdio │ SSE │ Streamable HTTP
 ----
@@ -53,11 +55,40 @@ errors per operation, and blob/secret/stream types.
 
 See the access-method guides for live curl / CLI examples:
 
-* link:doc/rest.adoc[REST] — `POST /api/operations/{name}` via Javalin
+* link:doc/rest.adoc[REST] — `POST /api/operations/{name}` via Javalin;
+  `GET /openapi.json` and `GET /openapi.yaml` auto-generated from the live definition
 * link:doc/cli.adoc[CLI] — picocli sub-commands, flags, lists, positionals
 * link:doc/mcp-stdio.adoc[MCP stdio] — line-delimited JSON-RPC over stdin/stdout
 * link:doc/mcp-sse.adoc[MCP SSE] — legacy SSE transport (GET stream + POST messages)
 * link:doc/mcp-http.adoc[MCP Streamable HTTP] — single `POST /mcp` endpoint (MCP 2025)
+
+== OpenAPI spec — always in sync
+
+The REST adapter exposes the live spec at two paths:
+
+[source,bash]
+----
+curl http://localhost:8080/openapi.yaml
+curl http://localhost:8080/openapi.json
+----
+
+The spec is generated directly from the `UniApiDefinition` at request time — no
+annotation processors, no code generation, no separate spec file to keep in sync.
+Every operation, parameter, type, and error response reflects exactly what the
+executor declared.
+
+== Install locally
+
+Run the install script to build the jar and put it into your local Maven repository,
+so any local project can depend on it:
+
+[source,bash]
+----
+./install.sh
+----
+
+The script checks for Java 21+ and Maven, runs `mvn install -DskipTests`, and
+prints the ready-to-paste dependency snippet for Maven and Gradle.
 
 == Build & test
 
@@ -65,7 +96,7 @@ Requires Java 21 and Maven.
 
 [source,bash]
 ----
-mvn test       # 146 tests across all adapters and transports
+mvn test       # 171 tests across all adapters and transports
 mvn package
 ----
 

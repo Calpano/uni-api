@@ -1,0 +1,565 @@
+= CLI API Model: Complete Reference
+:toc: left
+:toc-title: Contents
+:toclevels: 3
+:sectnums:
+:icons: font
+:source-highlighter: highlight.js
+
+This document is an exhaustive reference for every expressible concept in a command-line
+interface API.
+Its purpose is to provide a complete vocabulary for fine-grained mapping to other API models
+(REST, MCP, uni-api).
+
+== Program Structure
+
+=== Hierarchy
+
+Program::
+The top-level executable invoked by name (`git`, `kubectl`, `mycli`).
+Registered in `$PATH`.
+Has a global help (`--help`) and a version flag (`--version`).
+
+Command::
+A named operation within a program (`git commit`, `kubectl get`).
+The first positional argument after the program name, or the program itself when there is
+only one thing to do.
+
+Subcommand::
+A command nested under another command (`gh repo list`, `kubectl get pods`).
+Enables deep verb-noun hierarchies.
+Depth is theoretically unlimited; in practice two or three levels is the maximum before
+usability degrades.
+
+Command alias::
+An alternate name for a command (`git ci` → `git commit`). Reduces typing.
+
+Default command::
+When no command is given, a program may run a default command (`ls` without a subcommand
+lists the current directory).
+
+=== Naming Conventions
+
+[cols="1,2,3", options="header"]
+|===
+| Element | Convention | Example
+
+| Program name | Lowercase, hyphen-separated | `my-tool`
+| Command | Verb or verb-noun | `list`, `get-report`
+| Subcommand | Noun | `kubectl get pods` (verb-noun-noun)
+| Option (long) | `--lower-case-hyphen` | `--output-format`
+| Option (short) | Single lowercase letter | `-o`
+| Positional arg | Uppercase in help | `<source> <dest>`
+| Env var | `UPPER_CASE_UNDERSCORE` | `MY_API_KEY`
+|===
+
+== Input: Named Options
+
+=== Long Options
+
+Prefixed with `--`. The standard way to pass named inputs in modern CLIs.
+
+[cols="1,2,3", options="header"]
+|===
+| Form | Example | Notes
+
+| `--name value` | `--year 2024` | Space-separated. Most common.
+| `--name=value` | `--year=2024` | Equals sign; preferred in scripts for clarity.
+| `--name` (flag) | `--verbose` | Boolean flag: presence = true, absence = false.
+| `--no-name` | `--no-color` | Negation form of a boolean flag.
+|===
+
+=== Short Options
+
+Single character prefixed with `-`. Used for frequently-typed options.
+
+[cols="1,2,3", options="header"]
+|===
+| Form | Example | Notes
+
+| `-n value` | `-y 2024` | Space-separated.
+| `-nvalue` | `-y2024` | Compact form; no space.
+| `-n` (flag) | `-v` | Boolean flag.
+| Combinable flags | `-xvf` | Multiple single-char flags joined (POSIX convention).
+|===
+
+NOTE: Short options are optional aliases for long options.
+Every short option should have a long option equivalent.
+Short options without a long form are difficult to discover.
+
+=== Option Repetition
+
+[cols="1,2,3", options="header"]
+|===
+| Pattern | Example | Result
+
+| Repeated key | `--tag a --tag b --tag c` | Collected into a list `["a", "b", "c"]`.
+| Comma-separated | `--tags a,b,c` | Program splits on comma → `["a", "b", "c"]`.
+| Glob expansion | `--file *.json` | Shell expands before program sees it; program receives a list.
+|===
+
+=== Option Types
+
+[cols="1,2,3", options="header"]
+|===
+| Type | Example | Notes
+
+| String | `--name alice` | Default type. No constraints unless validated.
+| Integer | `--port 8080` | Parsed as int; validation at parse time.
+| Float | `--rate 0.5` | Parsed as double.
+| Boolean flag | `--verbose` | No argument. Presence = true.
+| Boolean value | `--verbose=true\|false` | Explicit value form.
+| Enum | `--format json\|csv\|table` | Validated against an allow-list; tab-completion can enumerate choices.
+| Path | `--output /tmp/report.pdf` | May be validated for existence, readability, writability.
+| URL | `--server https://api.example.com` | Parsed as URI; scheme validated.
+| Duration | `--timeout 30s` | Human-friendly duration strings (`10m`, `2h`, `1d`).
+| Date/time | `--since 2024-01-01` | ISO 8601 or relative (`yesterday`, `7d ago`).
+| Key=value pair | `--label env=prod` | Parsed into a map entry.
+| Password/secret | `--password` | Prompts interactively if value omitted; never visible in process list.
+|===
+
+=== Option Grouping
+
+Options may be logically grouped in `--help` output by category headers.
+Common groups: `Global`, `Output`, `Filtering`, `Authentication`, `Advanced`.
+
+=== Required vs. Optional Options
+
+Options are optional by definition. Required named inputs should be positional arguments.
+When a named option is required (e.g. `--config`), it must produce a clear error message
+if missing — not a generic usage error.
+
+== Input: Positional Arguments
+
+Arguments defined by their position in the command, not by a name prefix.
+
+[cols="1,2,3", options="header"]
+|===
+| Pattern | Example | Notes
+
+| Single | `cat <file>` | One mandatory argument. Position 0.
+| Multiple ordered | `cp <src> <dest>` | Fixed positions, each with a distinct semantic role.
+| Variadic (final) | `rm <file>...` | Last positional captures all remaining arguments as a list.
+| Optional | `ls [<directory>]` | Default value used when absent.
+| Mixed | `diff <file1> [<file2>]` | Ordered mix of required and optional.
+|===
+
+NOTE: Positional arguments are positionally significant — their meaning comes from order,
+not name.
+Limit positional arguments to the most essential inputs.
+Complex invocations (more than two or three positionals) become hard to use and remember.
+
+== Input: Standard Input (stdin)
+
+Data piped or redirected from another command or file.
+
+[horizontal]
+File descriptor::: 0
+Default source::: The terminal keyboard (blocks waiting for input)
+Pipe source::: `echo '{"name":"alice"}' | mycli process`
+Redirection source::: `mycli process < input.json`
+Programmatic source::: `System.in` / `InputStream` in Java
+Sentinel::: EOF sent by `Ctrl+D` (Unix) or `Ctrl+Z` (Windows)
+
+=== stdin Use Cases
+
+[cols="1,3", options="header"]
+|===
+| Use case | Description
+
+| Data piping | Process data from another command: `cat data.json \| mycli transform`
+| Batch input | Read a list of items, one per line: `cat ids.txt \| mycli delete --batch`
+| Password input | Secure interactive password: `read -s -p "Password: " pass`
+| Large payload | Avoid argument length limits: `mycli upload < large-file.bin`
+| Script automation | Feed structured input: `echo '{"op":"greet"}' \| mycli rpc`
+| Here-doc | Inline data block: `mycli process <<EOF ... EOF`
+|===
+
+=== TTY Detection
+
+A program should check whether stdin/stdout are connected to a terminal (`isatty(0)`)
+to decide between interactive and piped behavior:
+
+* If stdin is a TTY: show prompts, spinners, color, interactive selectors.
+* If stdin is a pipe: read silently, output machine-parseable format, no prompts.
+
+== Input: Environment Variables
+
+Process-scoped key-value pairs inherited from the shell.
+
+=== Roles
+
+[cols="1,2,3", options="header"]
+|===
+| Role | Example | Notes
+
+| API credentials / secrets | `GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY` | Primary method for secrets. Never pass as flags (visible in `ps` and shell history).
+| Base URL override | `MY_API_URL=https://staging.example.com` | Points CLI to a non-default environment.
+| Feature flags | `MY_CLI_FEATURE_X=true` | Enable experimental behavior.
+| Debug mode | `DEBUG=*` or `MY_CLI_DEBUG=1` | Verbose internal logging.
+| Output control | `NO_COLOR=1`, `TERM=dumb` | Disable colors/ANSI for non-interactive use.
+| CI detection | `CI=true` | Auto-detected by most CI systems; controls interactive prompts.
+| Locale | `LANG=en_US.UTF-8`, `LC_ALL=C` | Controls date/number formatting and string collation.
+| Timezone | `TZ=UTC` | Affects time display and logging.
+| Home directory | `HOME=/home/alice` | Location of user config files.
+| Config home | `XDG_CONFIG_HOME=~/.config` | XDG Base Directory Specification.
+| Path | `PATH=/usr/local/bin:...` | Where the OS searches for executables.
+|===
+
+=== Priority Order
+
+CLI argument > Environment variable > Config file > Built-in default.
+
+Explicit arguments always win.
+Environment variables override config files.
+Config files override defaults.
+
+=== COOKIE_ENV_VAR Pattern
+
+Environment variables play the same role in CLI as HTTP cookies do in REST:
+they are *ambient session values* — present on every invocation without being passed
+as explicit arguments.
+
+Examples:
+* `AWS_PROFILE` — which credentials profile to use (equivalent to an HTTP session cookie)
+* `KUBECONFIG` — which cluster context to use
+* `GITHUB_TOKEN` — auth token always available (equivalent to a session Bearer token)
+
+== Input: Configuration Files
+
+Files loaded at startup that set defaults and profiles.
+
+=== Standard Locations
+
+[cols="1,2,3", options="header"]
+|===
+| Location | Example | Notes
+
+| XDG config home | `$XDG_CONFIG_HOME/mycli/config.toml` | Preferred on Linux/macOS.
+| Home directory rc | `~/.myclirc` | Traditional Unix dotfile.
+| Home directory dir | `~/.config/mycli/config.yaml` | Modern convention.
+| Home subdir | `~/.mycli/config.json` | Tool-specific hidden dir.
+| Project-local | `.mycli.yaml` in cwd or parent | Per-project overrides; auto-discovered by walking up.
+| System-wide | `/etc/mycli/config.toml` | Machine-level defaults; lowest priority.
+| `--config` flag | `--config /path/to/config.yaml` | Explicit override; highest priority among config files.
+|===
+
+=== Config File Formats
+
+[cols="1,2,3", options="header"]
+|===
+| Format | Extension | Notes
+
+| TOML | `.toml` | Simple, human-friendly. Preferred for CLIs.
+| YAML | `.yaml`, `.yml` | Hierarchical; supports comments. Common in cloud tools.
+| JSON | `.json` | Machine-friendly; no comments. Used by Node/NPM ecosystem tools.
+| INI | `.ini`, `.cfg` | Flat sections. Used by git, pip.
+| `.env` | `.env` | `KEY=VALUE` pairs; loaded by dotenv libraries.
+| HCL | `.hcl` | HashiCorp Configuration Language (Terraform, Consul).
+|===
+
+=== Config File Structure
+
+[source,toml]
+----
+[default]
+api_url = "https://api.example.com"
+output_format = "table"
+timeout = "30s"
+
+[profiles.staging]
+api_url = "https://staging.api.example.com"
+
+[profiles.local]
+api_url = "http://localhost:8080"
+----
+
+=== Profiles / Named Contexts
+
+Multiple named configurations within a single config file.
+Active profile selected via env var (`MY_CLI_PROFILE=staging`) or flag (`--profile staging`).
+Analogous to `kubectl config use-context`.
+
+== Input: Interactive Prompts
+
+When required input is not provided as an argument or env var, the CLI may prompt
+interactively if connected to a TTY.
+
+[cols="1,2,3", options="header"]
+|===
+| Type | Example | Notes
+
+| Text input | `Enter your username: ` | Echo characters as typed.
+| Password | `Enter password: ` | No echo. `System.console().readPassword()` in Java.
+| Confirmation | `Are you sure? [y/N]: ` | Default shown in brackets. Enter accepts default.
+| Selection menu | Arrow-key picker from a list | Interactive; requires raw terminal mode.
+| Multi-select | Checkbox list | Multiple items selectable.
+| Editor | Open `$EDITOR` for long text | Used by `git commit -m` fallback.
+|===
+
+IMPORTANT: Never prompt when stdin is not a TTY (i.e. in a pipe or script).
+Instead, fail with a clear error message explaining which flag or env var to set.
+
+== Output: Standard Output (stdout)
+
+[horizontal]
+File descriptor::: 1
+Consumption::: Terminal display, pipe to another command, redirect to file
+Purpose::: Primary data output — the result of the command
+
+=== Output Formats
+
+[cols="1,2,3", options="header"]
+|===
+| Format | Flag | Notes
+
+| Human-readable table | default | Aligned columns; headers; colored rows. Not machine-parseable.
+| JSON | `--format json` | Machine-parseable. Use for scripting and piping to `jq`.
+| YAML | `--format yaml` | More human-friendly than JSON for complex nested data.
+| CSV | `--format csv` | Tabular data for spreadsheets. First row is header.
+| TSV | `--format tsv` | Like CSV but tab-separated. More shell-friendly.
+| Plain text | `--format text` | Single value per line. Easiest to `grep` and `awk`.
+| `--no-headers` | | Suppress column headers in table/CSV output.
+| `--quiet` / `-q` | | Minimal output: only IDs or counts.
+| `--field` / `--output` | `-o jsonpath='{.id}'` | Extract a single field (kubectl style).
+|===
+
+=== Structured Output Conventions
+
+One item per line::
+Enables `grep`, `head`, `wc -l`, and `xargs` chaining without `jq`.
+
+Consistent field ordering::
+JSON keys in the same order every time. Enables `diff` on output.
+
+`--output-file`::
+Write output to a file instead of stdout.
+Useful when the output would interfere with piping other data.
+
+=== Streaming Output
+
+Progressive output written to stdout before the operation completes.
+
+[cols="1,2,3", options="header"]
+|===
+| Pattern | Example | Notes
+
+| Line-by-line stream | `tail -f /var/log/app.log` | Each line written as soon as available.
+| Progress output | `Processed 1000/5000 records...` | Overwritten with `\r` (carriage return without newline).
+| NDJSON | `{"event":"tick","t":1}\n{"event":"done"}\n` | Newline-delimited JSON stream. Machine-parseable.
+| Log tailing | `mycli logs --follow job-123` | Analogous to HTTP SSE.
+|===
+
+== Output: Standard Error (stderr)
+
+[horizontal]
+File descriptor::: 2
+Purpose::: Errors, warnings, diagnostics, progress — anything that is NOT the data result
+Separation::: Not captured by default in pipes (`cmd1 \| cmd2` captures only stdout)
+Redirection::: `mycli run 2>errors.log` or `mycli run 2>&1 | tee all.log`
+
+=== stderr Content Categories
+
+[cols="1,2,3", options="header"]
+|===
+| Category | Example | Notes
+
+| Fatal error | `Error: connection refused` | Written before non-zero exit.
+| Warning | `Warning: deprecated flag --old-name, use --new-name` | Non-fatal; execution continues.
+| Informational | `Connected to api.example.com` | Context for the user; not the result.
+| Progress | `Uploading... 45%` | Overwrites previous line with `\r`.
+| Debug | `[DEBUG] Request: POST /api/ops/greet` | Gated by `--debug` or env var `DEBUG=1`.
+| Deprecation | `DEPRECATED: This command will be removed in v3.0` | Always shown; actionable.
+|===
+
+NOTE: Progress indicators (spinners, percentages) should be written to stderr so they do not
+corrupt the machine-parseable output on stdout.
+They should also be suppressed when stderr is not a TTY.
+
+== Output: Exit Codes
+
+The integer returned to the shell on process termination.
+
+=== Standard Conventions
+
+[cols="1,2,3", options="header"]
+|===
+| Code | Meaning | Notes
+
+| 0 | Success | The command completed successfully. Standard.
+| 1 | General error | A runtime error occurred (not a user input error). Standard.
+| 2 | Misuse / bad arguments | Invalid flags, missing required args, usage error. Standard.
+| 3–63 | Application-specific | Domain error codes. Document in man page / `--help`.
+| 126 | Permission denied | Cannot execute the command. Shell convention.
+| 127 | Command not found | Shell convention (not typically returned by the program itself).
+| 128 | Invalid exit argument | `exit N` where N is not valid.
+| 128+N | Signal N | Killed by signal: 130 = SIGINT (Ctrl+C), 131 = SIGQUIT, 137 = SIGKILL, 143 = SIGTERM.
+| 255 | Unspecified error | Some tools use this as a generic error.
+|===
+
+=== Application Exit Code Design
+
+Define a small, documented set of exit codes:
+* `0` — success
+* `1` — runtime error (network, I/O, server returned an error)
+* `2` — usage error (bad arguments)
+* `3..N` — domain-specific (not found, permission denied, etc.)
+
+Publish exit code semantics in the man page and `--help`.
+Scripts rely on exit codes for error handling (`if mycli run; then ...; fi`).
+
+== Output: Colors and Terminal Formatting
+
+=== ANSI Escape Codes
+
+Colors and text styles using escape sequences.
+Should be auto-detected based on TTY and `$TERM`:
+
+[cols="1,2", options="header"]
+|===
+| Disable condition | How
+
+| `NO_COLOR=1` env var | Industry standard (no-color.org). Must be honored.
+| `--no-color` flag | Per-invocation override.
+| stdout not a TTY | `!isatty(1)` — disable when piping.
+| `TERM=dumb` | Terminal does not support ANSI codes.
+|===
+
+=== Styling Conventions
+
+[cols="1,2", options="header"]
+|===
+| Element | Style
+
+| Error messages | Red bold
+| Warning messages | Yellow
+| Success messages | Green
+| Headers / labels | Bold white or cyan
+| Muted / secondary | Dim gray
+| Highlighted value | Bold or underline
+| Interactive prompts | Cyan
+|===
+
+== Signal Handling
+
+[cols="1,2,3", options="header"]
+|===
+| Signal | Code | Default CLI behavior
+
+| `SIGINT` | 2 | Ctrl+C. Graceful shutdown. Exit 130. Flush output, clean up temp files.
+| `SIGTERM` | 15 | Graceful shutdown requested. Same as SIGINT.
+| `SIGPIPE` | 13 | stdout pipe broken (reader closed). Exit silently. Exit 141.
+| `SIGHUP` | 1 | Terminal disconnected. Reload config or exit depending on context.
+| `SIGWINCH` | 28 | Terminal resized. Redraw interactive UI.
+|===
+
+NOTE: `SIGPIPE` is critical for CLI tools that stream output.
+When the reader (`head`, `grep`) closes the pipe, the writer receives SIGPIPE
+and must exit cleanly — not print an error.
+
+== Authentication
+
+=== Credential Storage
+
+[cols="1,2,3", options="header"]
+|===
+| Method | Example | Notes
+
+| Environment variable | `export GITHUB_TOKEN=ghp_abc123` | Simplest. Used in CI. Visible in `env` output.
+| Config file credential | `~/.config/mycli/credentials.json` | Written by `mycli login`. File mode `600`.
+| `~/.netrc` | `machine api.example.com login token password ghp_abc` | POSIX standard. Supported by curl, wget, git.
+| OS Keychain | macOS Keychain, GNOME Keyring, Windows Credential Manager | Most secure for local storage. Accessed via libraries (`java-keyring`).
+| Vault / secret manager | HashiCorp Vault, AWS Secrets Manager | For production automation and CI/CD pipelines.
+|===
+
+=== Authentication Flows
+
+Token login::
+`mycli login` → prompts for a token (no echo) → stores in config file.
+
+OAuth browser flow::
+`mycli login` → print auth URL → start local HTTP callback server on `localhost:PORT` →
+open browser → user authorizes → callback receives code → exchange for token → store.
+
+SSO / Device flow::
+`mycli login` → print a short device code + URL → user enters code on another device →
+CLI polls token endpoint until authorized.
+
+Service account::
+Token read from env var in CI environments; no interactive flow.
+
+== Help and Documentation
+
+=== `--help` Output Structure
+
+[source]
+----
+USAGE:
+  mycli <command> [options] [arguments]
+
+DESCRIPTION:
+  One-paragraph description of what the command does.
+
+COMMANDS:
+  list        List all items
+  get         Fetch a single item
+  create      Create a new item
+
+OPTIONS:
+  -v, --verbose     Enable verbose output
+  -o, --format      Output format: json|table|csv [default: table]
+      --help        Show this help message
+      --version     Show version information
+
+EXAMPLES:
+  mycli list --format json
+  mycli get 42 --verbose
+
+SEE ALSO:
+  mycli help <command>   Full documentation for a subcommand
+  https://docs.example.com
+----
+
+=== Man Pages
+
+Generated from the same metadata as `--help`.
+Installed to `/usr/local/share/man/man1/mycli.1`.
+Accessed via `man mycli`.
+
+=== Shell Completion
+
+Auto-completion of commands, subcommands, and option values.
+Generated from the command definition:
+
+[cols="1,2", options="header"]
+|===
+| Shell | Source file
+
+| bash | `~/.bash_completion.d/mycli` or `/etc/bash_completion.d/mycli`
+| zsh | `~/.zsh/completions/_mycli` or in `$fpath`
+| fish | `~/.config/fish/completions/mycli.fish`
+| PowerShell | `Register-ArgumentCompleter` in profile
+|===
+
+Install with `mycli completion bash > /etc/bash_completion.d/mycli`.
+
+== Context: Runtime Environment
+
+[cols="1,2,3", options="header"]
+|===
+| Concept | Source | Notes
+
+| OS user | `System.getProperty("user.name")` / `whoami` | Identity for local-only tools.
+| Effective UID/GID | `id` command | POSIX; determines file access permissions.
+| Working directory | `System.getProperty("user.dir")` / `pwd` | Relative paths are resolved against this.
+| Home directory | `$HOME` / `System.getProperty("user.home")` | Base for config files.
+| Shell | `$SHELL` | Influences completion and interactive prompt behavior.
+| Terminal type | `$TERM` | ANSI support detection.
+| Terminal size | `$COLUMNS`, `$LINES` or `ioctl(TIOCGWINSZ)` | For table width formatting.
+| TTY detection | `System.console() != null` / `isatty(1)` | Controls interactive vs. piped mode.
+| Locale | `$LANG`, `$LC_ALL` | Date, number, and string formatting.
+| Timezone | `$TZ` | Affects log timestamps and date display.
+| CI environment | `$CI`, `$GITHUB_ACTIONS`, `$GITLAB_CI` | Detected to disable interactive prompts.
+| Process ID | `ProcessHandle.current().pid()` | Useful for lock files and log correlation.
+| Invocation time | `Instant.now()` | Used in logs and audit trails.
+|===

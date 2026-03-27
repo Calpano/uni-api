@@ -211,8 +211,8 @@ class RemoteRestExecutorTest {
     void definition_greetHasNameParam() {
         var def = executor().definition();
         var greet = def.operations().stream().filter(o -> o.name().equals("greet")).findFirst().orElseThrow();
-        assertThat(greet.parameters()).hasSize(1);
-        assertThat(greet.parameters().get(0).name()).isEqualTo("name");
+        assertThat(greet.params()).hasSize(1);
+        assertThat(greet.params().get(0).name()).isEqualTo("name");
     }
 
     // ── GET with query params ─────────────────────────────────────────────────

@@ -2,21 +2,20 @@ package com.calpano.uniapi.adapter.mcp;
 
 import com.calpano.uniapi.executor.ExecutionOutcome;
 import com.calpano.uniapi.executor.IExecutor;
+import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
 import com.calpano.uniapi.model.core.OperationGroup;
-import com.calpano.uniapi.model.core.UniApiDefinition;
 import com.calpano.uniapi.model.param.ArrayType;
 import com.calpano.uniapi.model.param.BooleanType;
 import com.calpano.uniapi.model.param.Flag;
 import com.calpano.uniapi.model.param.IntegerType;
-import com.calpano.uniapi.model.param.JsonType;
 import com.calpano.uniapi.model.param.ListParam;
-import com.calpano.uniapi.model.param.NamedParameter;
 import com.calpano.uniapi.model.param.NumberType;
 import com.calpano.uniapi.model.param.ObjectType;
 import com.calpano.uniapi.model.param.Parameter;
-import com.calpano.uniapi.model.param.Positional;
-import com.calpano.uniapi.model.param.Single;
+import com.calpano.uniapi.model.param.ParameterType;
+import com.calpano.uniapi.model.param.PositionalParam;
+import com.calpano.uniapi.model.param.SingleParam;
 import com.calpano.uniapi.model.param.StringType;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -61,7 +60,7 @@ public class McpHandler {
     }
 
     private String handleInitialize(JsonNode id, JsonNode params) {
-        UniApiDefinition def = executor.definition();
+        ApiDefinition def = executor.definition();
         ObjectNode result = mapper.createObjectNode();
         result.put("protocolVersion", "2024-11-05");
         ObjectNode capabilities = mapper.createObjectNode();
@@ -75,7 +74,7 @@ public class McpHandler {
     }
 
     private String handleToolsList(JsonNode id) {
-        UniApiDefinition def = executor.definition();
+        ApiDefinition def = executor.definition();
         List<Operation> allOps = new ArrayList<>();
         collectAllOperations(def.operations(), def.groups(), allOps);
 
@@ -83,7 +82,7 @@ public class McpHandler {
         for (Operation op : allOps) {
             ObjectNode tool = mapper.createObjectNode();
             tool.put("name", op.name());
-            op.description().ifPresent(d -> tool.put("description", d));
+            if (op.description() != null) tool.put("description", op.description());
             tool.set("inputSchema", buildInputSchema(op));
             tools.add(tool);
         }
@@ -97,7 +96,7 @@ public class McpHandler {
         String name = params.path("name").asText("");
         JsonNode arguments = params.path("arguments");
 
-        UniApiDefinition def = executor.definition();
+        ApiDefinition def = executor.definition();
         List<Operation> allOps = new ArrayList<>();
         collectAllOperations(def.operations(), def.groups(), allOps);
 
@@ -160,20 +159,20 @@ public class McpHandler {
         schema.put("type", "object");
         ObjectNode properties = mapper.createObjectNode();
 
-        for (Parameter param : op.parameters()) {
+        for (Parameter param : op.params()) {
             ObjectNode propNode = mapper.createObjectNode();
             if (param instanceof Flag) {
                 propNode.put("type", "boolean");
                 properties.set(param.name(), propNode);
-            } else if (param instanceof Single single) {
-                propNode.put("type", jsonTypeNameForArgType(single.type()));
+            } else if (param instanceof SingleParam single) {
+                propNode.put("type", jsonTypeName(single.type()));
                 properties.set(single.name(), propNode);
             } else if (param instanceof ListParam) {
                 propNode.put("type", "array");
                 properties.set(param.name(), propNode);
-            } else if (param instanceof Positional positional) {
-                String key = positional.name().isEmpty() ? "#" + positional.position() : positional.name();
-                propNode.put("type", jsonTypeNameForArgType(positional.type()));
+            } else if (param instanceof PositionalParam positional) {
+                String key = positional.name().isEmpty() ? "#" + positional.index() : positional.name();
+                propNode.put("type", jsonTypeName(positional.type()));
                 properties.set(key, propNode);
             }
         }
@@ -182,7 +181,7 @@ public class McpHandler {
         return schema;
     }
 
-    private String jsonTypeNameForArgType(Object type) {
+    private String jsonTypeName(ParameterType type) {
         if (type instanceof StringType) return "string";
         if (type instanceof BooleanType) return "boolean";
         if (type instanceof IntegerType) return "integer";

@@ -1,0 +1,345 @@
+= uni-api vs. OpenRPC: A Comparison
+:toc: left
+:toc-title: Contents
+:toclevels: 3
+:sectnums:
+:icons: font
+:source-highlighter: highlight.js
+
+This document compares the uni-api model of defining specifications with
+link:https://open-rpc.org/[OpenRPC], a community standard for describing JSON-RPC 2.0 APIs.
+
+== What is OpenRPC?
+
+OpenRPC is a specification format for JSON-RPC 2.0 APIs, analogous to what OpenAPI is for
+REST. An OpenRPC document is a JSON or YAML file that describes the available methods,
+their parameters, their results, and their error codes.
+
+.Minimal OpenRPC document
+[source,json]
+----
+{
+  "openrpc": "1.2.6",
+  "info": { "title": "My Service", "version": "1.0.0" },
+  "methods": [
+    {
+      "name": "greet",
+      "description": "Returns a greeting",
+      "params": [
+        {
+          "name": "name",
+          "description": "The name to greet",
+          "schema": { "type": "string", "minLength": 1 }
+        }
+      ],
+      "result": {
+        "name": "greeting",
+        "schema": { "type": "string" }
+      }
+    }
+  ]
+}
+----
+
+== What is uni-api?
+
+uni-api is a Java library that lets you describe an API once — as a `UniApiDefinition` — and
+expose it simultaneously as a REST server, a CLI tool, and an MCP server.
+The definition is expressed via a fluent Java DSL (ModelBuilder), not a separate file.
+
+.Equivalent uni-api definition
+[source,java]
+----
+UniApiDefinition def = ModelBuilder.api("my-service", "1.0")
+    .operation(ModelBuilder.operation("greet")
+        .description("Returns a greeting")
+        .param(ModelBuilder.single("name",
+            ModelBuilder.stringType().minLength(1).build())
+            .build())
+        .result(ModelBuilder.result(ModelBuilder.stringType().build()).build())
+        .build())
+    .build();
+----
+
+== Commonalities
+
+Both models share the same core abstractions for describing callable units of an API.
+
+.Shared concepts
+[cols="1,2,2", options="header"]
+|===
+| Concept
+| OpenRPC
+| uni-api
+
+| Operation unit
+| `method` — a named callable with params and a result
+| `Operation` — a named callable with params and a result
+
+| Parameter description
+| `ContentDescriptor` with `name`, `description`, `schema`
+| `Parameter` with name, description, and an `ArgumentType`
+
+| Type system
+| JSON Schema (`type`, `minimum`, `maximum`, `pattern`, `enum`, …)
+| Mirrors JSON Schema: `stringType`, `integerType`, `numberType`, `booleanType`, `arrayType`, `objectType`
+
+| String constraints
+| `minLength`, `maxLength`, `pattern`, `format`, `enum`
+| `StringType.minLength()`, `.maxLength()`, `.pattern()`, `.format()`, `.enum_()`
+
+| Numeric constraints
+| `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`
+| `NumberType.minValue()`, `.maxValue()`
+
+| Array constraints
+| `minItems`, `maxItems`
+| `ArrayType.minItems()`, `.maxItems()` / `ListParam.minSize()`, `.maxSize()`
+
+| Error descriptions
+| `MethodObject.errors[]` — each with `code` (integer) and `message`
+| `OperationError` — each with `code`, `message`, `httpStatus`, `exitCode`
+
+| Reusable components
+| `components.schemas`, `components.contentDescriptors`, `components.errors`
+| Shared Java objects: define a type or parameter once and reference it across operations
+
+| Machine-readable
+| The document is the machine-readable artefact; tooling reads it
+| The `UniApiDefinition` object graph is the machine-readable artefact; adapters read it at runtime
+
+| Human documentation
+| `info.description`, per-method `description`, per-param `description`
+| `.description()` on API, operation, and parameter builders
+|===
+
+== Differences
+
+[[diff-transport]]
+=== Transport scope
+
+OpenRPC:: Exclusively describes JSON-RPC 2.0 over any transport. It is a
+*single-protocol* specification standard. The document says nothing about REST endpoints,
+CLI flags, or environment variables.
+
+uni-api:: Simultaneously targets *four* transports — REST (HTTP), CLI, MCP (JSON-RPC), and
+Java. A single `UniApiDefinition` generates an OpenAPI spec, picocli commands, and MCP
+tool schemas from the same source. OpenRPC is one possible *output* of the definition, not
+the definition itself.
+
+*Why the difference:* uni-api was designed to eliminate the "write it four times" problem
+when an operation must be callable from a browser client, a shell script, an LLM agent, and
+a Java unit test. OpenRPC has no such goal — it is a documentation and discovery standard
+for JSON-RPC endpoints only.
+
+[[diff-format]]
+=== Definition format
+
+OpenRPC:: A static JSON/YAML *file* (or inline document). The definition lives outside the
+code. Tooling parses it to generate stubs, validators, or documentation.
+
+uni-api:: A Java *object graph* built via a fluent DSL at runtime. There is no separate
+file to keep in sync; the definition is the code. The REST adapter derives
+`/openapi.json` from it at request time; the MCP adapter derives the tool list from it on
+`tools/list`.
+
+*Why the difference:* A file-based spec is language-agnostic and portable. A code-based
+definition is type-safe, refactorable, and always in sync with the implementation —
+renaming an operation in the DSL immediately changes all generated specs without a
+separate build step.
+
+[[diff-param-sources]]
+=== Parameter sources
+
+OpenRPC:: All parameters come from the JSON-RPC `params` array or object. There is no
+concept of environment variables, stdin, HTTP headers, or injected context — these are
+transport concerns outside the spec's scope.
+
+uni-api:: Parameters carry a `Source` discriminator:
+
+COMMAND::: User-supplied input. Rendered as a CLI flag, a JSON-RPC argument, or an HTTP
+query/path/body parameter depending on the active adapter.
+
+CONTEXT_INJECTED::: Framework-injected values that are never part of the wire format
+(e.g. the `UserContext` principal). OpenRPC has no equivalent.
+
+AUTH::: Credentials extracted from the transport layer (JWT, API key, env var). Modelled
+explicitly so every adapter knows how to handle them consistently.
+
+uni-api also adds first-class types for transport-specific inputs that OpenRPC cannot
+express:
+
+.Transport-specific parameter types absent from OpenRPC
+[cols="1,3", options="header"]
+|===
+| uni-api type
+| What it models
+
+| `SecretType`
+| A credential that must never appear in logs or CLI `ps` output; sourced from env var, header, or interactive prompt
+
+| `BlobType`
+| Binary data: CLI file path, HTTP multipart body, or base64 in JSON
+
+| `StreamIn` / `StreamOut`
+| stdin/stdout streams for CLI piping and HTTP chunked transfer; not a JSON-RPC concept
+|===
+
+*Why the difference:* OpenRPC targets JSON-RPC only, where all data flows through the
+`params` object. uni-api must describe inputs that exist at the CLI and HTTP layers but
+have no JSON-RPC representation — so it extends the model.
+
+[[diff-result]]
+=== Result model
+
+OpenRPC:: One `result` descriptor per method, described with JSON Schema. A method either
+returns the result or returns an error object. No envelope.
+
+uni-api:: Results are typed the same way (an `ArgumentType` with JSON Schema constraints),
+but the runtime envelope is richer:
+
+[source,java]
+----
+public class UnifiedResult<T> {
+    T data;             // The actual payload
+    List<Message> logs; // Diagnostic messages visible to CLI, LLM, or REST client
+    Status status;      // HTTP status code / shell exit code
+}
+----
+
+The `logs` list and `status` have no OpenRPC counterpart; they exist because CLI stderr,
+HTTP status codes, and MCP `content[]` diagnostics are transport-level concepts that must
+be part of the unified model.
+
+*Why the difference:* A JSON-RPC result is a single value. A unified result must carry
+enough information for each adapter to do the right thing — emit stderr, set an exit code,
+return an HTTP status — without the business logic knowing which transport is active.
+
+[[diff-errors]]
+=== Error model
+
+OpenRPC:: Errors are JSON-RPC protocol errors with an integer `code` and a `message`
+string. `components.errors` lets you define reusable error descriptors.
+
+uni-api:: `OperationError` carries additional transport-specific fields:
+
+[horizontal]
+`httpStatus`:: The HTTP status code for the REST adapter (`404`, `422`, …)
+`exitCode`:: The shell exit code for the CLI adapter (`1` = runtime error, `2` = usage error)
+`mcpIsError`:: Whether to set `isError: true` on the MCP tool result
+
+*Why the difference:* JSON-RPC has one error channel. uni-api must map the same logical
+error onto three different error conventions simultaneously, so the error descriptor
+carries all three mappings.
+
+[[diff-auth]]
+=== Authentication
+
+OpenRPC:: No authentication model. Auth is considered an infrastructure concern handled
+by the transport layer, outside the spec.
+
+uni-api:: Auth is a first-class part of the definition. An `AuthScheme` can be set as the
+API-level default and overridden per operation:
+
+.Supported auth schemes
+BearerAuth:: JWT validation — `issuer`, `audience`
+ApiKeyAuth:: Header or query-parameter API key — `headerName`, `queryParam`
+OAuth2:: Full OAuth 2.1 — `authUrl`, `tokenUrl`, `scopes[]`, `pkce`
+EnvVarAuth:: CLI environment variable — `varName`
+mTLS:: Mutual TLS — `truststore`
+
+*Why the difference:* OpenRPC defers auth to the transport because it targets one protocol.
+uni-api spans four transports with fundamentally different auth conventions (env var for
+CLI, Bearer token for REST, OAuth 2.1 for remote MCP), so the definition must be able to
+express which scheme applies and how each adapter should enforce it.
+
+[[diff-grouping]]
+=== Operation grouping
+
+OpenRPC:: Methods are a flat list in `methods[]`. Grouping is done by naming convention
+only (e.g. `user_list`, `user_create`).
+
+uni-api:: Operations can be nested in `OperationGroup` objects with explicit parent–child
+relationships and arbitrary depth. Groups render as:
+
+[horizontal]
+CLI::: Sub-command namespaces (`tool admin shutdown`)
+REST::: URL path prefixes (`POST /api/operations/admin/shutdown`)
+MCP::: Tool name prefixes (`admin_shutdown`)
+
+*Why the difference:* A flat method list is sufficient for a single-protocol spec.
+A multi-transport definition needs explicit structure so each adapter can derive its own
+naming convention from the same tree.
+
+[[diff-streaming]]
+=== Streaming
+
+OpenRPC:: No streaming model. JSON-RPC is a request/response protocol; streaming is not
+part of the spec.
+
+uni-api:: Streaming is modelled explicitly:
+
+[horizontal]
+`StreamIn`:: stdin pipe (CLI) or HTTP request body stream
+`StreamOut`:: stdout/stderr (CLI) or chunked HTTP / SSE response
+`resultDescriptor.streaming`:: Boolean flag that tells the REST adapter to use
+`Transfer-Encoding: chunked` or SSE, and the MCP adapter to use the Streamable HTTP
+transport.
+
+*Why the difference:* CLI and HTTP both support streaming natively. Since uni-api targets
+both, it must be able to declare that an operation produces a stream so each adapter can
+use its native streaming mechanism.
+
+== Summary
+
+.uni-api vs. OpenRPC at a glance
+[cols="1,2,2", options="header"]
+|===
+| Dimension
+| OpenRPC
+| uni-api
+
+| Purpose
+| Describe a JSON-RPC 2.0 API for documentation and tooling
+| Describe an API once and expose it as REST, CLI, and MCP simultaneously
+
+| Definition format
+| Static JSON/YAML file
+| Java object graph (fluent DSL), always in sync with the implementation
+
+| Transport coverage
+| JSON-RPC only
+| REST + CLI + MCP (JSON-RPC) + Java
+
+| Parameter sources
+| `params` object/array only
+| User input, context injection, auth, env vars, stdin streams, binary blobs
+
+| Result model
+| Single typed value
+| Structured envelope: data + diagnostic logs + transport status
+
+| Error model
+| JSON-RPC error code + message
+| Error code + message + HTTP status + CLI exit code
+
+| Authentication
+| Out of scope
+| First-class: Bearer, API key, OAuth 2.1, env var, mTLS — per API or per operation
+
+| Operation grouping
+| Flat list with naming conventions
+| Explicit nested groups → sub-commands, path prefixes, tool name prefixes
+
+| Streaming
+| Not modelled
+| `StreamIn`, `StreamOut`, `resultDescriptor.streaming`
+|===
+
+OpenRPC and uni-api share the same foundational idea — describe operations with typed
+parameters, results, and errors using JSON Schema-compatible types — but they diverge
+sharply in scope.
+OpenRPC is a *specification standard* for one protocol, optimized for interoperability and
+tooling.
+uni-api is a *runtime abstraction* for four protocols, optimized for a single implementation
+that projects onto every transport automatically.

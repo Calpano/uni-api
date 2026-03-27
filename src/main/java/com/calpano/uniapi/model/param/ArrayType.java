@@ -1,10 +1,12 @@
 package com.calpano.uniapi.model.param;
-
-import java.util.List;
-import java.util.Optional;
-
-public non-sealed interface ArrayType extends JsonType {
-    Optional<Integer> minItems();
-    Optional<Integer> maxItems();
-    List<Positional> contents();
+import org.jspecify.annotations.Nullable;
+/**
+ * An ordered list of values all conforming to the same {@link #items()} {@link ParameterType};
+ * maps to a repeated CLI option ({@code --tag a --tag b}), a repeated query param or body array
+ * in REST, and an array argument in MCP.
+ */
+public non-sealed interface ArrayType extends CompositeType {
+    ParameterType items();
+    int minItems();
+    @Nullable Integer maxItems();
 }
