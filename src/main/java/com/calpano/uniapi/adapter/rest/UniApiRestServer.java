@@ -29,58 +29,60 @@ public class UniApiRestServer {
     }
 
     public UniApiRestServer start(int port) {
-        app = Javalin.create(config -> config.showJavalinBanner = false);
+        app = Javalin.create(config -> {
+            config.startup.showJavalinBanner = false;
 
-        app.get("/openapi.json", ctx -> {
-            String serverUrl = ctx.scheme() + "://" + ctx.host();
-            var spec = specGenerator.generate(executor.definition(), serverUrl);
-            ctx.contentType("application/json");
-            ctx.result(jsonMapper.writerWithDefaultPrettyPrinter().writeValueAsString(spec));
-        });
+            config.routes.get("/openapi.json", ctx -> {
+                String serverUrl = ctx.scheme() + "://" + ctx.host();
+                var spec = specGenerator.generate(executor.definition(), serverUrl);
+                ctx.contentType("application/json");
+                ctx.result(jsonMapper.writerWithDefaultPrettyPrinter().writeValueAsString(spec));
+            });
 
-        app.get("/openapi.yaml", ctx -> {
-            String serverUrl = ctx.scheme() + "://" + ctx.host();
-            var spec = specGenerator.generate(executor.definition(), serverUrl);
-            ctx.contentType("text/yaml");
-            ctx.result(yamlMapper.writerWithDefaultPrettyPrinter().writeValueAsString(spec));
-        });
+            config.routes.get("/openapi.yaml", ctx -> {
+                String serverUrl = ctx.scheme() + "://" + ctx.host();
+                var spec = specGenerator.generate(executor.definition(), serverUrl);
+                ctx.contentType("text/yaml");
+                ctx.result(yamlMapper.writerWithDefaultPrettyPrinter().writeValueAsString(spec));
+            });
 
-        app.get("/api/operations", ctx -> {
-            ApiDefinition def = executor.definition();
-            List<String> names = new ArrayList<>();
-            collectOperationNames(def.operations(), def.groups(), names);
-            ctx.json(names);
-        });
+            config.routes.get("/api/operations", ctx -> {
+                ApiDefinition def = executor.definition();
+                List<String> names = new ArrayList<>();
+                collectOperationNames(def.operations(), def.groups(), names);
+                ctx.json(names);
+            });
 
-        app.post("/api/operations/{name}", ctx -> {
-            String opName = ctx.pathParam("name");
-            ApiDefinition def = executor.definition();
-            Operation operation = findOperation(opName, def.operations(), def.groups());
-            if (operation == null) {
-                ctx.status(404);
-                ctx.json(Map.of("error", "Operation not found: " + opName));
-                return;
-            }
-            String body = ctx.body();
-            Map<String, Object> args;
-            if (body == null || body.isBlank()) {
-                args = new HashMap<>();
-            } else {
-                args = jsonMapper.readValue(body, new TypeReference<Map<String, Object>>() {});
-            }
-            ExecutionOutcome outcome = executor.execute(operation, args);
-            if (outcome instanceof ExecutionOutcome.Success success) {
-                ctx.status(200);
-                ctx.json(Map.of("value", success.value()));
-            } else if (outcome instanceof ExecutionOutcome.Failure failure) {
-                OperationError error = failure.error();
-                int status = error.resolvedHttpStatus();
-                ctx.status(status);
-                ctx.json(Map.of(
-                    "code", error.code(),
-                    "message", error.message()
-                ));
-            }
+            config.routes.post("/api/operations/{name}", ctx -> {
+                String opName = ctx.pathParam("name");
+                ApiDefinition def = executor.definition();
+                Operation operation = findOperation(opName, def.operations(), def.groups());
+                if (operation == null) {
+                    ctx.status(404);
+                    ctx.json(Map.of("error", "Operation not found: " + opName));
+                    return;
+                }
+                String body = ctx.body();
+                Map<String, Object> args;
+                if (body == null || body.isBlank()) {
+                    args = new HashMap<>();
+                } else {
+                    args = jsonMapper.readValue(body, new TypeReference<Map<String, Object>>() {});
+                }
+                ExecutionOutcome outcome = executor.execute(operation, args);
+                if (outcome instanceof ExecutionOutcome.Success success) {
+                    ctx.status(200);
+                    ctx.json(Map.of("value", success.value()));
+                } else if (outcome instanceof ExecutionOutcome.Failure failure) {
+                    OperationError error = failure.error();
+                    int status = error.resolvedHttpStatus();
+                    ctx.status(status);
+                    ctx.json(Map.of(
+                        "code", error.code(),
+                        "message", error.message()
+                    ));
+                }
+            });
         });
 
         app.start(port);

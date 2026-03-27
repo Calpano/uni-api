@@ -18,37 +18,39 @@ public class McpSseServer {
     }
 
     public McpSseServer start(int port) {
-        app = Javalin.create(config -> config.showJavalinBanner = false);
+        app = Javalin.create(config -> {
+            config.startup.showJavalinBanner = false;
 
-        app.sse("/mcp/sse", sseClient -> {
-            String sessionId = UUID.randomUUID().toString();
-            sessions.put(sessionId, sseClient);
-            sseClient.sendEvent("endpoint", "/mcp/message?sessionId=" + sessionId);
-            sseClient.onClose(() -> sessions.remove(sessionId));
-            while (!sseClient.terminated()) {
-                try {
-                    Thread.sleep(100);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
+            config.routes.sse("/mcp/sse", sseClient -> {
+                String sessionId = UUID.randomUUID().toString();
+                sessions.put(sessionId, sseClient);
+                sseClient.sendEvent("endpoint", "/mcp/message?sessionId=" + sessionId);
+                sseClient.onClose(() -> sessions.remove(sessionId));
+                while (!sseClient.terminated()) {
+                    try {
+                        Thread.sleep(100);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
                 }
-            }
-        });
+            });
 
-        app.post("/mcp/message", ctx -> {
-            String sessionId = ctx.queryParam("sessionId");
-            SseClient sseClient = sessionId != null ? sessions.get(sessionId) : null;
-            if (sseClient == null) {
-                ctx.status(404);
-                ctx.result("Session not found");
-                return;
-            }
-            String body = ctx.body();
-            String response = handler.handle(body);
-            if (response != null) {
-                sseClient.sendEvent("message", response);
-            }
-            ctx.status(202);
+            config.routes.post("/mcp/message", ctx -> {
+                String sessionId = ctx.queryParam("sessionId");
+                SseClient sseClient = sessionId != null ? sessions.get(sessionId) : null;
+                if (sseClient == null) {
+                    ctx.status(404);
+                    ctx.result("Session not found");
+                    return;
+                }
+                String body = ctx.body();
+                String response = handler.handle(body);
+                if (response != null) {
+                    sseClient.sendEvent("message", response);
+                }
+                ctx.status(202);
+            });
         });
 
         app.start(port);

@@ -22,51 +22,53 @@ class RemoteRestExecutorTest {
 
     @BeforeAll
     static void startMockServer() {
-        mockServer = Javalin.create(cfg -> cfg.showJavalinBanner = false);
+        mockServer = Javalin.create(cfg -> {
+            cfg.startup.showJavalinBanner = false;
 
-        // GET /greet?name=Alice  →  {"greeting":"Hello, Alice!"}
-        mockServer.get("/greet", ctx -> {
-            String name = ctx.queryParam("name");
-            ctx.json(Map.of("greeting", "Hello, " + (name != null ? name : "World") + "!"));
-        });
+            // GET /greet?name=Alice  →  {"greeting":"Hello, Alice!"}
+            cfg.routes.get("/greet", ctx -> {
+                String name = ctx.queryParam("name");
+                ctx.json(Map.of("greeting", "Hello, " + (name != null ? name : "World") + "!"));
+            });
 
-        // POST /echo  body:{"text":"..."}  →  {"echo":"..."}
-        mockServer.post("/echo", ctx -> {
-            var body = ctx.bodyAsClass(Map.class);
-            ctx.json(Map.of("echo", body.getOrDefault("text", "")));
-        });
+            // POST /echo  body:{"text":"..."}  →  {"echo":"..."}
+            cfg.routes.post("/echo", ctx -> {
+                var body = ctx.bodyAsClass(Map.class);
+                ctx.json(Map.of("echo", body.getOrDefault("text", "")));
+            });
 
-        // GET /numbers/add?a=3&b=4  →  {"result":7.0}
-        mockServer.get("/numbers/add", ctx -> {
-            double a = Double.parseDouble(ctx.queryParamAsClass("a", String.class).getOrDefault("0"));
-            double b = Double.parseDouble(ctx.queryParamAsClass("b", String.class).getOrDefault("0"));
-            ctx.json(Map.of("result", a + b));
-        });
+            // GET /numbers/add?a=3&b=4  →  {"result":7.0}
+            cfg.routes.get("/numbers/add", ctx -> {
+                double a = Double.parseDouble(ctx.queryParamAsClass("a", String.class).getOrDefault("0"));
+                double b = Double.parseDouble(ctx.queryParamAsClass("b", String.class).getOrDefault("0"));
+                ctx.json(Map.of("result", a + b));
+            });
 
-        // GET /users/{id}  →  {"id":"42","name":"User 42"}
-        mockServer.get("/users/{id}", ctx -> {
-            String id = ctx.pathParam("id");
-            ctx.json(Map.of("id", id, "name", "User " + id));
-        });
+            // GET /users/{id}  →  {"id":"42","name":"User 42"}
+            cfg.routes.get("/users/{id}", ctx -> {
+                String id = ctx.pathParam("id");
+                ctx.json(Map.of("id", id, "name", "User " + id));
+            });
 
-        // PUT /users/{id}  body:{"name":"..."}  →  {"id":"...","name":"..."}
-        mockServer.put("/users/{id}", ctx -> {
-            String id = ctx.pathParam("id");
-            var body = ctx.bodyAsClass(Map.class);
-            ctx.json(Map.of("id", id, "name", body.getOrDefault("name", "")));
-        });
+            // PUT /users/{id}  body:{"name":"..."}  →  {"id":"...","name":"..."}
+            cfg.routes.put("/users/{id}", ctx -> {
+                String id = ctx.pathParam("id");
+                var body = ctx.bodyAsClass(Map.class);
+                ctx.json(Map.of("id", id, "name", body.getOrDefault("name", "")));
+            });
 
-        // DELETE /items/{id}  →  404
-        mockServer.delete("/items/{id}", ctx -> ctx.status(404).result("Not found"));
+            // DELETE /items/{id}  →  404
+            cfg.routes.delete("/items/{id}", ctx -> ctx.status(404).result("Not found"));
 
-        // GET /secure  header: X-Api-Key  →  200 or 401
-        mockServer.get("/secure", ctx -> {
-            String key = ctx.header("X-Api-Key");
-            if ("secret".equals(key)) {
-                ctx.json(Map.of("data", "classified"));
-            } else {
-                ctx.status(401).result("Unauthorized");
-            }
+            // GET /secure  header: X-Api-Key  →  200 or 401
+            cfg.routes.get("/secure", ctx -> {
+                String key = ctx.header("X-Api-Key");
+                if ("secret".equals(key)) {
+                    ctx.json(Map.of("data", "classified"));
+                } else {
+                    ctx.status(401).result("Unauthorized");
+                }
+            });
         });
 
         mockServer.start(0);

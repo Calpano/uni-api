@@ -7,18 +7,20 @@ The server returns `application/json` by default; if the client sends
 `Accept: text/event-stream` it wraps the response in an SSE event instead.
 An `Mcp-Session-Id` header is returned on `initialize`.
 
-[source,java]
+[source,bash]
 ----
-McpStreamableServer server = new McpStreamableServer(new KitchenSinkExecutor()).start(8080);
+mvn package -DskipTests   # build the JAR once
+java -cp target/uniapi-1.1.0-SNAPSHOT.jar com.calpano.uniapi.demo.McpHttpDemo
+# default port 8082; pass a port number as first arg to override
 ----
 
-All examples below use `PORT=8080`.
+All examples below use `PORT=8082`.
 
 == initialize
 
 [source,bash]
 ----
-curl -s -X POST http://localhost:$PORT/mcp \
+curl -s -X POST http://localhost:8082/mcp \
      -H 'Content-Type: application/json' \
      -H 'Accept: application/json' \
      -D - \
@@ -38,7 +40,7 @@ Content-Type: application/json
 
 [source,bash]
 ----
-curl -s -X POST http://localhost:$PORT/mcp \
+curl -s -X POST http://localhost:8082/mcp \
      -H 'Content-Type: application/json' -H 'Accept: application/json' \
      -d '{"jsonrpc":"2.0","method":"tools/list","params":{},"id":2}'
 ----
@@ -47,7 +49,7 @@ curl -s -X POST http://localhost:$PORT/mcp \
 
 [source,bash]
 ----
-curl -s -X POST http://localhost:$PORT/mcp \
+curl -s -X POST http://localhost:8082/mcp \
      -H 'Content-Type: application/json' -H 'Accept: application/json' \
      -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"ping","arguments":{}},"id":3}'
 ----
@@ -60,7 +62,7 @@ curl -s -X POST http://localhost:$PORT/mcp \
 
 [source,bash]
 ----
-curl -s -X POST http://localhost:$PORT/mcp \
+curl -s -X POST http://localhost:8082/mcp \
      -H 'Content-Type: application/json' -H 'Accept: application/json' \
      -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"echo","arguments":{"text":"hello"}},"id":4}'
 ----
@@ -69,7 +71,7 @@ curl -s -X POST http://localhost:$PORT/mcp \
 
 [source,bash]
 ----
-curl -s -X POST http://localhost:$PORT/mcp \
+curl -s -X POST http://localhost:8082/mcp \
      -H 'Content-Type: application/json' -H 'Accept: application/json' \
      -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"format","arguments":{"message":"world","uppercase":true,"style":"html"}},"id":5}'
 ----
@@ -82,7 +84,7 @@ curl -s -X POST http://localhost:$PORT/mcp \
 
 [source,bash]
 ----
-curl -s -X POST http://localhost:$PORT/mcp \
+curl -s -X POST http://localhost:8082/mcp \
      -H 'Content-Type: application/json' -H 'Accept: application/json' \
      -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"add","arguments":{"a":10,"b":5}},"id":6}'
 ----
@@ -95,7 +97,7 @@ curl -s -X POST http://localhost:$PORT/mcp \
 
 [source,bash]
 ----
-curl -s -X POST http://localhost:$PORT/mcp \
+curl -s -X POST http://localhost:8082/mcp \
      -H 'Content-Type: application/json' -H 'Accept: application/json' \
      -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"power","arguments":{"base":2,"exp":8}},"id":7}'
 ----
@@ -108,7 +110,7 @@ curl -s -X POST http://localhost:$PORT/mcp \
 
 [source,bash]
 ----
-curl -s -X POST http://localhost:$PORT/mcp \
+curl -s -X POST http://localhost:8082/mcp \
      -H 'Content-Type: application/json' -H 'Accept: application/json' \
      -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"hash","arguments":{"data":"aGVsbG8=","algorithm":"sha1"}},"id":8}'
 ----
@@ -121,7 +123,7 @@ curl -s -X POST http://localhost:$PORT/mcp \
 
 [source,bash]
 ----
-curl -s -X POST http://localhost:$PORT/mcp \
+curl -s -X POST http://localhost:8082/mcp \
      -H 'Content-Type: application/json' -H 'Accept: application/json' \
      -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"upload","arguments":{"content":"aGVsbG8=","filename":"hello.txt"}},"id":9}'
 ----
@@ -134,7 +136,7 @@ curl -s -X POST http://localhost:$PORT/mcp \
 
 [source,bash]
 ----
-curl -s -X POST http://localhost:$PORT/mcp \
+curl -s -X POST http://localhost:8082/mcp \
      -H 'Content-Type: application/json' -H 'Accept: application/json' \
      -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"validate","arguments":{"token":"readonly","scope":"admin"}},"id":10}'
 ----
@@ -149,7 +151,7 @@ Pass `Accept: text/event-stream` to receive the response wrapped in an SSE event
 
 [source,bash]
 ----
-curl -s -X POST http://localhost:$PORT/mcp \
+curl -s -X POST http://localhost:8082/mcp \
      -H 'Content-Type: application/json' \
      -H 'Accept: text/event-stream' \
      -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"ping","arguments":{}},"id":11}'

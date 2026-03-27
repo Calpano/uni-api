@@ -4,17 +4,31 @@
 `McpStdioServer` speaks JSON-RPC 2.0 line-by-line over stdin/stdout.
 This is the standard transport used by Claude Desktop and most MCP clients.
 
-[source,java]
-----
-McpStdioServer server = new McpStdioServer(new KitchenSinkExecutor());
-server.serve(System.in, System.out);   // blocks until stream closes
-----
-
 Each request is one JSON line on stdin; each response is one JSON line on stdout.
 Notifications (`initialized`) receive no response.
 
-The examples pipe a single request through the server via stdin.
-Replace `$SERVER` with your invocation command.
+Set `$SERVER` once, then pipe JSON lines directly:
+
+[source,bash]
+----
+mvn package -DskipTests   # build the JAR once
+SERVER="java -cp target/uniapi-1.1.0-SNAPSHOT.jar com.calpano.uniapi.demo.McpStdioDemo"
+----
+
+Add to Claude Desktop (`claude_desktop_config.json`):
+
+[source,json]
+----
+{
+  "mcpServers": {
+    "kitchen-sink": {
+      "command": "java",
+      "args": ["-cp", "/path/to/uniapi-1.1.0-SNAPSHOT.jar",
+               "com.calpano.uniapi.demo.McpStdioDemo"]
+    }
+  }
+}
+----
 
 == initialize
 

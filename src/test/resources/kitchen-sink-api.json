@@ -26,6 +26,11 @@
       "type" : {
         "@type" : "object",
         "properties" : {
+          "uptime" : {
+            "@type" : "number",
+            "minValue" : 0.0,
+            "enumValues" : [ ]
+          },
           "components" : {
             "@type" : "object",
             "properties" : { },
@@ -35,11 +40,6 @@
           "status" : {
             "@type" : "string",
             "enumValues" : [ "ok", "degraded", "down" ]
-          },
-          "uptime" : {
-            "@type" : "number",
-            "minValue" : 0.0,
-            "enumValues" : [ ]
           }
         },
         "required" : [ ],
@@ -338,6 +338,10 @@
           "items" : {
             "@type" : "object",
             "properties" : {
+              "name" : {
+                "@type" : "string",
+                "enumValues" : [ ]
+              },
               "type" : {
                 "@type" : "string",
                 "enumValues" : [ ]
@@ -351,10 +355,6 @@
                 "@type" : "number",
                 "minValue" : 0.0,
                 "maxValue" : 1.0,
-                "enumValues" : [ ]
-              },
-              "name" : {
-                "@type" : "string",
                 "enumValues" : [ ]
               }
             },
@@ -654,6 +654,11 @@
               "items" : {
                 "@type" : "object",
                 "properties" : {
+                  "name" : {
+                    "@type" : "string",
+                    "minLength" : 1,
+                    "enumValues" : [ ]
+                  },
                   "commands" : {
                     "@type" : "array",
                     "items" : {
@@ -670,11 +675,6 @@
                   },
                   "image" : {
                     "@type" : "string",
-                    "enumValues" : [ ]
-                  },
-                  "name" : {
-                    "@type" : "string",
-                    "minLength" : 1,
                     "enumValues" : [ ]
                   }
                 },
@@ -956,6 +956,11 @@
         "type" : {
           "@type" : "object",
           "properties" : {
+            "version" : {
+              "@type" : "integer",
+              "minValue" : 1,
+              "enumValues" : [ ]
+            },
             "configId" : {
               "@type" : "string",
               "format" : "uuid",
@@ -964,11 +969,6 @@
             "updatedAt" : {
               "@type" : "string",
               "format" : "date-time",
-              "enumValues" : [ ]
-            },
-            "version" : {
-              "@type" : "integer",
-              "minValue" : 1,
               "enumValues" : [ ]
             }
           },
@@ -1028,8 +1028,8 @@
       "type" : "CLIENT_CREDENTIALS",
       "tokenUrl" : "https://auth.devops.example.com/token",
       "scopes" : {
-        "write:artifacts" : "Upload artifacts",
-        "read:pipelines" : "Read pipeline status"
+        "read:pipelines" : "Read pipeline status",
+        "write:artifacts" : "Upload artifacts"
       }
     }, {
       "@type" : "oauthFlow",

@@ -13,8 +13,14 @@ UniApiCliRunner cli = new UniApiCliRunner(new KitchenSinkExecutor(),
 int exit = cli.run(args);
 ----
 
-The examples below use `$TOOL` as a placeholder for however you invoke the runner
-(e.g. `java -cp target/uniapi-1.0.0-SNAPSHOT.jar com.calpano.uniapi.adapter.cli.UniApiCliRunner`).
+The examples below use `$TOOL` as a placeholder for the demo launcher:
+
+[source,bash]
+----
+TOOL="java -cp target/uniapi-1.1.0-SNAPSHOT.jar com.calpano.uniapi.demo.CliDemo"
+----
+
+Build the JAR first if needed: `mvn package -DskipTests`
 
 == Built-in help
 

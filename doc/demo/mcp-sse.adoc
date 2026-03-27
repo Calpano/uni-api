@@ -5,9 +5,11 @@
 `GET /mcp/sse` stream and receive an `endpoint` event, then POST requests
 to that URL and receive responses as `message` events on the still-open stream.
 
-[source,java]
+[source,bash]
 ----
-McpSseServer server = new McpSseServer(new KitchenSinkExecutor()).start(8080);
+mvn package -DskipTests   # build the JAR once
+java -cp target/uniapi-1.1.0-SNAPSHOT.jar com.calpano.uniapi.demo.McpSseDemo
+# default port 8081; pass a port number as first arg to override
 ----
 
 == Connect and get the session endpoint

@@ -3,9 +3,11 @@
 
 The `KitchenSinkExecutor` is exposed via `UniApiRestServer` (Javalin).
 
-[source,java]
+[source,bash]
 ----
-UniApiRestServer server = new UniApiRestServer(new KitchenSinkExecutor()).start(8080);
+mvn package -DskipTests   # build the JAR once
+java -cp target/uniapi-1.1.0-SNAPSHOT.jar com.calpano.uniapi.demo.RestDemo
+# or: java -cp target/... com.calpano.uniapi.demo.RestDemo 9090  (custom port)
 ----
 
 Two endpoints are generated automatically from the definition:
