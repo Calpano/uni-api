@@ -6,16 +6,27 @@ import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
 import com.calpano.uniapi.model.core.OperationError;
 import com.calpano.uniapi.model.core.OperationGroup;
+import com.calpano.uniapi.model.param.ArrayType;
+import com.calpano.uniapi.model.param.BlobType;
+import com.calpano.uniapi.model.param.BooleanType;
 import com.calpano.uniapi.model.param.Flag;
+import com.calpano.uniapi.model.param.IntegerType;
 import com.calpano.uniapi.model.param.ListParam;
+import com.calpano.uniapi.model.param.NumberType;
+import com.calpano.uniapi.model.param.ObjectType;
 import com.calpano.uniapi.model.param.Parameter;
+import com.calpano.uniapi.model.param.ParameterType;
 import com.calpano.uniapi.model.param.PositionalParam;
 import com.calpano.uniapi.model.param.SecretDelivery;
 import com.calpano.uniapi.model.param.SecretType;
 import com.calpano.uniapi.model.param.SingleParam;
 import com.calpano.uniapi.model.param.StreamInType;
+import com.calpano.uniapi.model.param.StreamOutType;
+import com.calpano.uniapi.model.param.StringType;
+import picocli.AutoComplete;
 import picocli.CommandLine;
 import picocli.CommandLine.Model.CommandSpec;
+import picocli.CommandLine.Model.IGetter;
 import picocli.CommandLine.Model.ISetter;
 import picocli.CommandLine.Model.OptionSpec;
 import picocli.CommandLine.Model.PositionalParamSpec;
@@ -50,6 +61,8 @@ public class UniApiCliRunner {
         ApiDefinition def = executor.definition();
         CommandSpec rootSpec = CommandSpec.create();
         rootSpec.name(def.name()).mixinStandardHelpOptions(true);
+        rootSpec.version(def.name() + " " + def.version());
+        if (def.description() != null) rootSpec.usageMessage().description(def.description());
 
         addOperationsToSpec(rootSpec, def.operations());
         addGroupsToSpec(rootSpec, def.groups());
@@ -57,6 +70,13 @@ public class UniApiCliRunner {
         CommandLine cl = new CommandLine(rootSpec);
         cl.setOut(out);
         cl.setErr(err);
+
+        if (args.length == 1 && "--generate-completion".equals(args[0])) {
+            out.println(AutoComplete.bash(def.name(), cl));
+            out.flush();
+            return 0;
+        }
+
         return cl.execute(args);
     }
 
@@ -71,6 +91,7 @@ public class UniApiCliRunner {
         for (OperationGroup group : groups) {
             CommandSpec groupSpec = CommandSpec.create();
             groupSpec.name(group.name()).mixinStandardHelpOptions(true);
+            if (group.description() != null) groupSpec.usageMessage().description(group.description());
             addOperationsToSpec(groupSpec, group.operations());
             addGroupsToSpec(groupSpec, group.nested());
             parentSpec.addSubcommand(group.name(), new CommandLine(groupSpec));
@@ -82,11 +103,10 @@ public class UniApiCliRunner {
 
         Runnable runnable = () -> {
             ExecutionOutcome outcome = executor.execute(op, argsMap);
-            if (outcome instanceof ExecutionOutcome.Success success) {
-                out.println(success.value().toString());
+            if (outcome instanceof ExecutionOutcome.Success(Object value)) {
+                out.println(value.toString());
                 out.flush();
-            } else if (outcome instanceof ExecutionOutcome.Failure failure) {
-                OperationError error = failure.error();
+            } else if (outcome instanceof ExecutionOutcome.Failure(OperationError error)) {
                 err.println("Error [" + error.code() + "]: " + error.message());
                 err.flush();
             }
@@ -94,6 +114,7 @@ public class UniApiCliRunner {
 
         CommandSpec subSpec = CommandSpec.wrapWithoutInspection(runnable);
         subSpec.name(op.name()).mixinStandardHelpOptions(true);
+        if (op.description() != null) subSpec.usageMessage().description(op.description());
 
         for (Parameter param : op.params()) {
             if (param instanceof Flag flag) {
@@ -102,66 +123,70 @@ public class UniApiCliRunner {
                         .type(Boolean.class)
                         .arity("0")
                         .setter(setter);
-                if (flag.shortAlias() != null) {
-                    builder.names("--" + flag.name(), "-" + flag.shortAlias());
-                }
+                if (flag.shortAlias() != null) builder.names("--" + flag.name(), "-" + flag.shortAlias());
+                if (flag.description() != null) builder.description(flag.description());
                 subSpec.add(builder.build());
 
             } else if (param instanceof SingleParam single) {
                 if (single.type() instanceof StreamInType) {
-                    subSpec.add(OptionSpec.builder("--" + single.name())
+                    OptionSpec.Builder builder = OptionSpec.builder("--" + single.name())
                             .type(String.class)
                             .paramLabel("<file|->")
-                            .description("Path to input file, or - to read from stdin")
-                            .setter(buildStreamSetter(argsMap, single.name()))
-                            .build());
+                            .setter(buildStreamSetter(argsMap, single.name()));
+                    String desc = single.description() != null ? single.description()
+                            : "Path to input file, or - to read from stdin";
+                    builder.description(desc);
+                    subSpec.add(builder.build());
                 } else {
                     boolean isPromptSecret = single.type() instanceof SecretType secret
                             && secret.delivery().contains(SecretDelivery.PROMPT);
                     OptionSpec.Builder builder = OptionSpec.builder("--" + single.name())
                             .type(String.class)
+                            .paramLabel(isPromptSecret ? "<secret|->" : typeLabel(single.type()))
                             .setter(isPromptSecret
                                     ? buildPasswordSetter(argsMap, single.name())
                                     : buildSetter(argsMap, single.name()));
-                    if (isPromptSecret) {
-                        builder.paramLabel("<value|->")
-                               .description("Secret value, or - to read masked from stdin");
-                    }
-                    if (single.shortAlias() != null) {
-                        builder.names("--" + single.name(), "-" + single.shortAlias());
+                    if (single.shortAlias() != null) builder.names("--" + single.name(), "-" + single.shortAlias());
+                    if (single.description() != null) builder.description(single.description());
+                    if (single.type() instanceof StringType st && !st.enumValues().isEmpty()) {
+                        builder.completionCandidates(st.enumValues());
                     }
                     subSpec.add(builder.build());
                 }
 
             } else if (param instanceof ListParam listParam) {
-                ISetter setter = buildSetter(argsMap, listParam.name());
                 OptionSpec.Builder builder = OptionSpec.builder("--" + listParam.name())
                         .type(String[].class)
                         .arity("0..*")
-                        .setter(setter);
-                if (listParam.shortAlias() != null) {
-                    builder.names("--" + listParam.name(), "-" + listParam.shortAlias());
+                        .paramLabel(typeLabel(listParam.itemType()))
+                        .getter(buildListGetter(argsMap, listParam.name()))
+                        .setter(buildListSetter(argsMap, listParam.name()));
+                if (listParam.shortAlias() != null) builder.names("--" + listParam.name(), "-" + listParam.shortAlias());
+                if (listParam.description() != null) builder.description(listParam.description());
+                if (listParam.itemType() instanceof StringType st && !st.enumValues().isEmpty()) {
+                    builder.completionCandidates(st.enumValues());
                 }
                 subSpec.add(builder.build());
 
             } else if (param instanceof PositionalParam positional) {
-                String key = positional.name().isEmpty()
-                        ? "#" + positional.index()
-                        : positional.name();
+                String key = positional.name().isEmpty() ? "#" + positional.index() : positional.name();
+                String label = positional.name().isEmpty() ? "arg" + positional.index() : positional.name();
                 if (positional.type() instanceof StreamInType) {
-                    subSpec.add(PositionalParamSpec.builder()
+                    PositionalParamSpec.Builder builder = PositionalParamSpec.builder()
                             .paramLabel("<file|->")
                             .index(String.valueOf(positional.index()))
                             .type(String.class)
-                            .setter(buildStreamSetter(argsMap, key))
-                            .build());
+                            .setter(buildStreamSetter(argsMap, key));
+                    if (positional.description() != null) builder.description(positional.description());
+                    subSpec.add(builder.build());
                 } else {
-                    subSpec.add(PositionalParamSpec.builder()
-                            .paramLabel(positional.name().isEmpty() ? "#" + positional.index() : positional.name())
+                    PositionalParamSpec.Builder builder = PositionalParamSpec.builder()
+                            .paramLabel("<" + label + ">")
                             .index(String.valueOf(positional.index()))
                             .type(String.class)
-                            .setter(buildSetter(argsMap, key))
-                            .build());
+                            .setter(buildSetter(argsMap, key));
+                    if (positional.description() != null) builder.description(positional.description());
+                    subSpec.add(builder.build());
                 }
             }
         }
@@ -169,10 +194,66 @@ public class UniApiCliRunner {
         return subSpec;
     }
 
+    private static String typeLabel(ParameterType type) {
+        return switch (type) {
+            case StringType st when !st.enumValues().isEmpty() ->
+                    "<" + String.join("|", st.enumValues()) + ">";
+            case StringType ignored   -> "<text>";
+            case IntegerType ignored  -> "<int>";
+            case NumberType ignored   -> "<number>";
+            case BooleanType ignored  -> "<bool>";
+            case SecretType ignored   -> "<secret>";
+            case BlobType ignored     -> "<base64>";
+            case StreamInType ignored -> "<file|->";
+            case StreamOutType ignored-> "<output>";
+            case ArrayType ignored    -> "<item...>";
+            case ObjectType ignored   -> "<json>";
+            default                   -> "<value>";
+        };
+    }
+
+    /**
+     * Reads the values collected for a {@link ListParam} so far, as the {@code String[]} picocli
+     * accumulates in.
+     *
+     * <p>This is one half of a pair with {@link #buildListSetter} and neither works alone: picocli
+     * accumulates a repeated multi-value option by reading what it already has through the getter and
+     * writing the merged array back through the setter. An option built with only a setter leaves the
+     * getter as picocli's own default binding, which this setter never writes to, so picocli always
+     * reads {@code null} as "nothing so far" and {@code --tag a --tag b} silently yields just
+     * {@code [b]}.
+     */
+    private IGetter buildListGetter(Map<String, Object> argsMap, String key) {
+        return new IGetter() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T> T get() {
+                Object value = argsMap.get(key);
+                return value == null ? null : (T) ((List<String>) value).toArray(String[]::new);
+            }
+        };
+    }
+
+    /**
+     * Stores a {@link ListParam} value as a {@code List<String>} — the same type the REST and MCP
+     * adapters put in the map for that parameter, so an {@link IExecutor} reads one type whatever
+     * transport called it. The {@code String[]} picocli works in does not leave this class.
+     *
+     * <p>See {@link #buildListGetter} for why the getter half is required.
+     */
+    private ISetter buildListSetter(Map<String, Object> argsMap, String key) {
+        return new ISetter() {
+            @Override
+            public <T> T set(T value) {
+                if (value != null) argsMap.put(key, List.of((String[]) value));
+                return value;
+            }
+        };
+    }
+
     private ISetter buildSetter(Map<String, Object> argsMap, String key) {
         return new ISetter() {
             @Override
-            @SuppressWarnings("unchecked")
             public <T> T set(T value) throws Exception {
                 if (value != null) argsMap.put(key, value);
                 return value;
@@ -187,7 +268,6 @@ public class UniApiCliRunner {
     private ISetter buildPasswordSetter(Map<String, Object> argsMap, String key) {
         return new ISetter() {
             @Override
-            @SuppressWarnings("unchecked")
             public <T> T set(T value) throws Exception {
                 if (value != null) {
                     String raw = value.toString();
@@ -210,7 +290,6 @@ public class UniApiCliRunner {
     private ISetter buildStreamSetter(Map<String, Object> argsMap, String key) {
         return new ISetter() {
             @Override
-            @SuppressWarnings("unchecked")
             public <T> T set(T value) throws Exception {
                 if (value != null) {
                     String path = value.toString();

@@ -22,6 +22,33 @@ TOOL="java -cp target/uniapi-1.1.0-SNAPSHOT.jar com.calpano.uniapi.demo.CliDemo"
 
 Build the JAR first if needed: `mvn package -DskipTests`
 
+== Bash tab completion
+
+Run once to enable tab completion in your current shell session:
+
+[source,bash]
+----
+source <($TOOL --generate-completion)
+----
+
+To persist it, add this line to your `~/.bashrc` (replacing `$TOOL` with the full path):
+
+[source,bash]
+----
+source <(/path/to/java -cp /path/to/uniapi-1.1.0-SNAPSHOT.jar com.calpano.uniapi.demo.CliDemo --generate-completion)
+----
+
+After sourcing, pressing `<Tab>` after `kitchen-sink` completes subcommands and options.
+Enum-valued options (e.g. `--style`, `--algorithm`) also show their allowed values:
+
+[source,bash]
+----
+$TOOL text format --style <Tab>
+# plain  markdown  html
+$TOOL data hash --algorithm <Tab>
+# md5  sha1  sha256
+----
+
 == Built-in help
 
 [source,bash]
