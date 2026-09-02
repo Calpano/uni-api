@@ -104,7 +104,7 @@ public class ParamBuilder {
         public ObjectTypeBuilder required(String... names)                         { required = List.of(names); return this; }
         public ObjectTypeBuilder additionalProperties(boolean v)                   { additionalProperties = v;  return this; }
         public ObjectType build() {
-            return new ObjectTypeImpl(Map.copyOf(properties), List.copyOf(required), additionalProperties);
+            return new ObjectTypeImpl(Collections.unmodifiableMap(new LinkedHashMap<>(properties)), List.copyOf(required), additionalProperties);
         }
     }
 

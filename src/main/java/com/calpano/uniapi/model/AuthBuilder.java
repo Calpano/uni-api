@@ -56,7 +56,7 @@ public class AuthBuilder {
         public OAuthFlowBuilder scope(String name, String desc)          { scopes.put(name, desc); return this; }
         public OAuthFlowBuilder localRedirect(LocalRedirectConfig v)     { localRedirect   = v;   return this; }
         public OAuthFlow build() {
-            return new OAuthFlowImpl(type, authorizationUrl, tokenUrl, Map.copyOf(scopes), localRedirect);
+            return new OAuthFlowImpl(type, authorizationUrl, tokenUrl, Collections.unmodifiableMap(new LinkedHashMap<>(scopes)), localRedirect);
         }
     }
 

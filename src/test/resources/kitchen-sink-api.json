@@ -26,6 +26,10 @@
       "type" : {
         "@type" : "object",
         "properties" : {
+          "status" : {
+            "@type" : "string",
+            "enumValues" : [ "ok", "degraded", "down" ]
+          },
           "uptime" : {
             "@type" : "number",
             "minValue" : 0.0,
@@ -36,10 +40,6 @@
             "properties" : { },
             "required" : [ ],
             "additionalProperties" : true
-          },
-          "status" : {
-            "@type" : "string",
-            "enumValues" : [ "ok", "degraded", "down" ]
           }
         },
         "required" : [ ],
@@ -180,6 +180,11 @@
         "type" : {
           "@type" : "object",
           "properties" : {
+            "artifactId" : {
+              "@type" : "string",
+              "format" : "uuid",
+              "enumValues" : [ ]
+            },
             "size" : {
               "@type" : "integer",
               "minValue" : 0,
@@ -187,11 +192,6 @@
             },
             "checksum" : {
               "@type" : "string",
-              "enumValues" : [ ]
-            },
-            "artifactId" : {
-              "@type" : "string",
-              "format" : "uuid",
               "enumValues" : [ ]
             }
           },
@@ -338,17 +338,17 @@
           "items" : {
             "@type" : "object",
             "properties" : {
+              "artifactId" : {
+                "@type" : "string",
+                "format" : "uuid",
+                "enumValues" : [ ]
+              },
               "name" : {
                 "@type" : "string",
                 "enumValues" : [ ]
               },
               "type" : {
                 "@type" : "string",
-                "enumValues" : [ ]
-              },
-              "artifactId" : {
-                "@type" : "string",
-                "format" : "uuid",
                 "enumValues" : [ ]
               },
               "score" : {
@@ -634,21 +634,6 @@
         "type" : {
           "@type" : "object",
           "properties" : {
-            "timeout" : {
-              "@type" : "integer",
-              "minValue" : 60,
-              "maxValue" : 86400,
-              "enumValues" : [ ]
-            },
-            "notifications" : {
-              "@type" : "array",
-              "items" : {
-                "@type" : "string",
-                "format" : "email",
-                "enumValues" : [ ]
-              },
-              "minItems" : 0
-            },
             "steps" : {
               "@type" : "array",
               "items" : {
@@ -657,6 +642,10 @@
                   "name" : {
                     "@type" : "string",
                     "minLength" : 1,
+                    "enumValues" : [ ]
+                  },
+                  "image" : {
+                    "@type" : "string",
                     "enumValues" : [ ]
                   },
                   "commands" : {
@@ -672,10 +661,6 @@
                     "properties" : { },
                     "required" : [ ],
                     "additionalProperties" : true
-                  },
-                  "image" : {
-                    "@type" : "string",
-                    "enumValues" : [ ]
                   }
                 },
                 "required" : [ ],
@@ -683,11 +668,26 @@
               },
               "minItems" : 1
             },
+            "timeout" : {
+              "@type" : "integer",
+              "minValue" : 60,
+              "maxValue" : 86400,
+              "enumValues" : [ ]
+            },
             "env" : {
               "@type" : "object",
               "properties" : { },
               "required" : [ ],
               "additionalProperties" : true
+            },
+            "notifications" : {
+              "@type" : "array",
+              "items" : {
+                "@type" : "string",
+                "format" : "email",
+                "enumValues" : [ ]
+              },
+              "minItems" : 0
             }
           },
           "required" : [ "steps" ],
@@ -711,14 +711,14 @@
         "type" : {
           "@type" : "object",
           "properties" : {
-            "queuePosition" : {
-              "@type" : "integer",
-              "minValue" : 0,
-              "enumValues" : [ ]
-            },
             "runId" : {
               "@type" : "string",
               "format" : "uuid",
+              "enumValues" : [ ]
+            },
+            "queuePosition" : {
+              "@type" : "integer",
+              "minValue" : 0,
               "enumValues" : [ ]
             }
           },
@@ -956,14 +956,14 @@
         "type" : {
           "@type" : "object",
           "properties" : {
-            "version" : {
-              "@type" : "integer",
-              "minValue" : 1,
-              "enumValues" : [ ]
-            },
             "configId" : {
               "@type" : "string",
               "format" : "uuid",
+              "enumValues" : [ ]
+            },
+            "version" : {
+              "@type" : "integer",
+              "minValue" : 1,
               "enumValues" : [ ]
             },
             "updatedAt" : {
@@ -1013,10 +1013,10 @@
       "authorizationUrl" : "https://auth.devops.example.com/authorize",
       "tokenUrl" : "https://auth.devops.example.com/token",
       "scopes" : {
-        "write:artifacts" : "Upload artifacts",
-        "read:artifacts" : "Download artifacts",
+        "read:pipelines" : "Read pipeline status and logs",
         "write:pipelines" : "Trigger and cancel pipelines",
-        "read:pipelines" : "Read pipeline status and logs"
+        "read:artifacts" : "Download artifacts",
+        "write:artifacts" : "Upload artifacts"
       },
       "localRedirect" : {
         "port" : 0,
