@@ -76,6 +76,58 @@ class UniApiCliRunnerTest {
         assertThat(script).contains("sha256");
     }
 
+    // ── Result output ─────────────────────────────────────────────────────────
+    // The CLI supplies the terminating newline, so a result that already ends with one must not get
+    // a second: an operation returning file content is meant to be redirectable to a file.
+
+    /** Returns whatever it was built with, so a test can control the exact result text. */
+    private record EchoExecutor(String result) implements IExecutor {
+
+        @Override
+        public ApiDefinition definition() {
+            return ModelBuilder2.api("echo", "1.0")
+                    .operation(ModelBuilder2.operation("say")
+                            .result(ModelBuilder2.result(ParamBuilder.stringType().build()).build())
+                            .build())
+                    .build();
+        }
+
+        @Override
+        public ExecutionOutcome execute(Operation operation, Map<String, Object> args) {
+            return new ExecutionOutcome.Success(result);
+        }
+    }
+
+    private static String say(String result) {
+        StringWriter sink = new StringWriter();
+        int exitCode = new UniApiCliRunner(new EchoExecutor(result), new PrintWriter(sink),
+                new PrintWriter(new StringWriter())).run("say");
+        assertThat(exitCode).isEqualTo(0);
+        return sink.toString();
+    }
+
+    @Test
+    void result_withoutTrailingNewline_getsOne() {
+        assertThat(say("hello")).isEqualTo("hello" + System.lineSeparator());
+    }
+
+    @Test
+    void result_endingWithNewline_isNotDoubled() {
+        assertThat(say("hello\n")).isEqualTo("hello\n");
+    }
+
+    /** File content is the case this matters for: redirect it and the bytes have to match. */
+    @Test
+    void result_ofMultilineContent_isWrittenExactly() {
+        String document = "= Title\n\nA paragraph.\n\n* one\n* two\n";
+        assertThat(say(document)).isEqualTo(document);
+    }
+
+    @Test
+    void result_thatIsEmpty_stillEndsTheLine() {
+        assertThat(say("")).isEqualTo(System.lineSeparator());
+    }
+
     // ── ListParam binding ─────────────────────────────────────────────────────
     // A multi-value option needs a getter as well as a setter: picocli merges a repeated occurrence
     // with what the getter reports it already has. Without one, `--tag a --tag b` used to yield [b].

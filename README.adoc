@@ -96,7 +96,7 @@ Requires Java 21 and Maven.
 
 [source,bash]
 ----
-mvn test       # 172 tests across all adapters and transports
+mvn test       # 176 tests across all adapters and transports
 mvn package
 ----
 

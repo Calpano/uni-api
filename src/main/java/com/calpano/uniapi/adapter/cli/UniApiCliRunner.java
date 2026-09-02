@@ -104,7 +104,7 @@ public class UniApiCliRunner {
         Runnable runnable = () -> {
             ExecutionOutcome outcome = executor.execute(op, argsMap);
             if (outcome instanceof ExecutionOutcome.Success(Object value)) {
-                out.println(value.toString());
+                writeResult(value.toString());
                 out.flush();
             } else if (outcome instanceof ExecutionOutcome.Failure(OperationError error)) {
                 err.println("Error [" + error.code() + "]: " + error.message());
@@ -192,6 +192,22 @@ public class UniApiCliRunner {
         }
 
         return subSpec;
+    }
+
+    /**
+     * Writes a result, supplying the terminating newline only when the value lacks one.
+     *
+     * <p>An operation whose result is file content — a rendered document, a generated config — hands
+     * back text that already ends with a newline, and {@code println} then writes a second. On a
+     * terminal that is invisible. Redirected to a file it is a corrupt copy, and one that shows up
+     * only in a byte comparison, which is a bad way to find out.
+     */
+    private void writeResult(String text) {
+        if (text.endsWith("\n")) {
+            out.print(text);
+        } else {
+            out.println(text);
+        }
     }
 
     private static String typeLabel(ParameterType type) {
