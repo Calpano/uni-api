@@ -11,10 +11,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.javalin.Javalin;
 
+import io.javalin.config.JavalinConfig;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 public class UniApiRestServer {
 
@@ -23,9 +26,27 @@ public class UniApiRestServer {
     private final ObjectMapper yamlMapper = new ObjectMapper(new YAMLFactory());
     private final OpenApiSpecGenerator specGenerator = new OpenApiSpecGenerator();
     private Javalin app;
+    private Consumer<JavalinConfig> extraRoutes;
 
     public UniApiRestServer(IExecutor executor) {
         this.executor = executor;
+    }
+
+    /**
+     * Routes of the embedder's own, registered alongside the generated ones.
+     *
+     * <p>An operation is a {@code POST} with a JSON body, which is the right shape for a client that
+     * knows what it is calling and the wrong one for a browser following a link. Serving a file for
+     * a browser to open needs a {@code GET} whose response is the file, and generating that from an
+     * operation definition would mean inventing a second meaning for every operation. So the
+     * embedder adds what it needs, and keeps whatever the API generates.
+     *
+     * <p>Must be called before {@link #start(int)}: Javalin registers routes while the server is
+     * being configured, and there is no adding them afterwards.
+     */
+    public UniApiRestServer routes(Consumer<JavalinConfig> extraRoutes) {
+        this.extraRoutes = extraRoutes;
+        return this;
     }
 
     /**
@@ -50,6 +71,10 @@ public class UniApiRestServer {
     public UniApiRestServer start(String host, int port) {
         app = Javalin.create(config -> {
             config.startup.showJavalinBanner = false;
+
+            // The embedder's first, so it can serve a path the generated routes would otherwise
+            // claim -- and so a reader sees what is being added before the generated bulk.
+            if (extraRoutes != null) extraRoutes.accept(config);
 
             config.routes.get("/openapi.json", ctx -> {
                 String serverUrl = ctx.scheme() + "://" + ctx.host();
