@@ -28,7 +28,26 @@ public class UniApiRestServer {
         this.executor = executor;
     }
 
+    /**
+     * Starts on every interface.
+     *
+     * <p>Kept as it was, so nothing that already calls it changes behaviour. A server that answers
+     * the network is the right default for something deployed and the wrong one for a tool run on a
+     * laptop, and only the caller knows which it is — {@link #start(String, int)} is how it says so.
+     */
     public UniApiRestServer start(int port) {
+        return start(null, port);
+    }
+
+    /**
+     * Starts bound to {@code host}, or to every interface when it is null.
+     *
+     * <p>{@code "127.0.0.1"} is the one worth knowing: it makes the port unreachable from anywhere
+     * but this machine, which is what an API that reads local files wants. Binding is the only way
+     * to get that — a check on the request's remote address can be defeated by a forged header, and
+     * a firewall rule is somewhere else and someone else's.
+     */
+    public UniApiRestServer start(String host, int port) {
         app = Javalin.create(config -> {
             config.startup.showJavalinBanner = false;
 
@@ -85,7 +104,11 @@ public class UniApiRestServer {
             });
         });
 
-        app.start(port);
+        if (host == null) {
+            app.start(port);
+        } else {
+            app.start(host, port);
+        }
         return this;
     }
 
