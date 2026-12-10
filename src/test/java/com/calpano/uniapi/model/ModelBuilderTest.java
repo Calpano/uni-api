@@ -438,4 +438,58 @@ class ModelBuilderTest {
             assertThat(json).doesNotContain("shortAlias");
         }
     }
+
+    @Nested
+    class NamedTypes {
+
+        private ApiDefinition withTypes() {
+            return api("tree", "1")
+                    .type("Node", objectType()
+                            .property("name", stringType().build())
+                            .property("children", arrayType(typeRef("Node")).build())
+                            .build())
+                    .type("NodeAlias", typeRef("Node"))
+                    .operation(operation("root").result(result(typeRef("NodeAlias")).build()).build())
+                    .build();
+        }
+
+        @Test void resolveFollowsReferences() {
+            ApiDefinition def = withTypes();
+            assertThat(def.resolve(typeRef("NodeAlias"))).isInstanceOf(ObjectType.class);
+            assertThat(def.resolve(stringType().build())).isInstanceOf(StringType.class);
+            assertThat(def.types().keySet()).containsExactly("Node", "NodeAlias").inOrder();
+        }
+
+        @Test void danglingReferenceIsRejected() {
+            var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                    api("x", "1").operation(operation("op")
+                            .param(single("p", arrayType(typeRef("Missing")).build()).build()).build()).build());
+            assertThat(e).hasMessageThat().contains("Missing");
+        }
+
+        @Test void referencesThatOnlyLoopAreRejected() {
+            var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                    api("x", "1").type("A", typeRef("B")).type("B", typeRef("A")).build());
+            assertThat(e).hasMessageThat().contains("cycle");
+        }
+
+        @Test void duplicateTypeNameIsRejected() {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                    api("x", "1").type("A", stringType().build()).type("A", stringType().build()));
+        }
+
+        @Test void jsonRoundTrip() {
+            ApiDefinition original = withTypes();
+            ApiDefinition restored = fromJson(toJson(original), ApiDefinition.class);
+            assertThat(restored.types()).isEqualTo(original.types());
+            assertThat(restored.operations().get(0).result().type()).isEqualTo(typeRef("NodeAlias"));
+        }
+
+        @Test void jsonWithoutTypesStillReads() {
+            // JSON written before named types existed has no "types" member
+            String json = """
+                    {"name":"old","version":"1","operations":[],"groups":[],"auth":[],"resources":[],"prompts":[]}""";
+            assertThat(fromJson(json, ApiDefinition.class).types()).isEmpty();
+        }
+    }
 }

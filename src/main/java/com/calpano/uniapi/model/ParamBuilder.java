@@ -10,7 +10,7 @@ import java.util.*;
  * Factory methods and builders for all {@link ParameterType} and {@link Parameter} subtypes.
  * Type entry points: {@link #stringType()}, {@link #integerType()}, {@link #numberType()},
  * {@link #booleanType()}, {@link #arrayType(ParameterType)}, {@link #objectType()},
- * {@link #blobType()}, {@link #secretType()}, {@link #streamIn()}, {@link #streamOut()}.
+ * {@link #blobType()}, {@link #secretType()}, {@link #streamIn()}, {@link #streamOut()}, {@link #typeRef(String)}.
  * Parameter entry points: {@link #flag(String)}, {@link #single(String, ParameterType)},
  * {@link #list(String, ParameterType)}, {@link #positional(int, ParameterType)}.
  */
@@ -28,6 +28,8 @@ public class ParamBuilder {
     public static BlobTypeBuilder    blobType()     { return new BlobTypeBuilder(); }
     public static StreamInType       streamIn()     { return new StreamInTypeImpl(); }
     public static StreamOutType      streamOut()    { return new StreamOutTypeImpl(); }
+    /** A reference to the type registered under {@code name} with {@link ModelBuilder.ApiDefinitionBuilder#type(String, ParameterType)}. */
+    public static TypeRef            typeRef(String name) { return new TypeRefImpl(name); }
 
     // ── Parameter factories ───────────────────────────────────────────────────
 

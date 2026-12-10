@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * <ol>
  *   <li>import without error,</li>
  *   <li>yield exactly the operations its {@code paths} declare,</li>
- *   <li>re-export to an OpenAPI document, and</li>
+ *   <li>re-export to an OpenAPI document at most about twice its size, and</li>
  *   <li>re-import with the same operation count.</li>
  * </ol>
  * Fixtures the oracle rejects are reported as skipped, with the schema violations as the reason;
@@ -40,10 +40,7 @@ class OpenApiMassRoundTripTest {
      * Valid fixtures uni-api cannot handle yet. Each is reported as skipped with its reason,
      * and the test fails once it starts working, so the entry gets removed.
      */
-    static final Map<String, String> KNOWN_GAPS = Map.of(
-            "argo-cd.json",
-            "the importer inlines every $ref (resolveFully), so the re-export grows from 375 KB to"
-                    + " about 15 MB and exceeds the YAML parser's 3 MiB limit on re-import");
+    static final Map<String, String> KNOWN_GAPS = Map.of();
 
     /** All published specs; the hand-written fixtures are covered by their own tests. */
     static Stream<Path> fixtures() throws IOException {
@@ -97,6 +94,9 @@ class OpenApiMassRoundTripTest {
         }
         assertWithMessage("Re-exported YAML must have an openapi header for " + name)
                 .that(yaml).contains("openapi:");
+        long sourceSize = fixture.toFile().length();
+        assertWithMessage("Re-export of " + name + " must not blow up: shared schemas stay $refs")
+                .that((long) yaml.length()).isAtMost(2 * sourceSize + 4096);
 
         // ── Step 3: re-import ─────────────────────────────────────────────
         ApiDefinition second;

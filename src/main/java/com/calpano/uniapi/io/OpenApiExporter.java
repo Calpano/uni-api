@@ -74,6 +74,8 @@ public class OpenApiExporter {
 
     // ── Converter (handles name clashes with swagger-core via FQN) ────────────
 
+    static final String SCHEMA_REF_PREFIX = "#/components/schemas/";
+
     private static final class Converter {
         private final ApiDefinition api;
         private final OpenAPI       openApi    = new OpenAPI().openapi("3.0.3");
@@ -106,8 +108,12 @@ public class OpenApiExporter {
             // Ungrouped operations
             api.operations().forEach(op -> addOperation(op, null));
 
-            if (components.getSecuritySchemes() != null && !components.getSecuritySchemes().isEmpty())
-                openApi.components(components);
+            // Named types → components/schemas, referenced by $ref
+            api.types().forEach((name, type) -> components.addSchemas(name, typeToSchema(type)));
+
+            boolean hasSchemes = components.getSecuritySchemes() != null && !components.getSecuritySchemes().isEmpty();
+            boolean hasSchemas = components.getSchemas() != null && !components.getSchemas().isEmpty();
+            if (hasSchemes || hasSchemas) openApi.components(components);
             openApi.paths(paths);
             return openApi;
         }
@@ -287,6 +293,7 @@ public class OpenApiExporter {
         // ── ParameterType → Schema ────────────────────────────────────────────
 
         private Schema<?> typeToSchema(ParameterType type) {
+            if (type instanceof TypeRef ref) return new Schema<>().$ref(SCHEMA_REF_PREFIX + ref.name());
             if (type instanceof StringType st) {
                 StringSchema s = new StringSchema();
                 if (st.minLength()  != null) s.minLength(st.minLength());
@@ -366,9 +373,10 @@ public class OpenApiExporter {
             };
         }
 
-        private static String resolveBodyMediaType(Parameter p) {
+        private String resolveBodyMediaType(Parameter p) {
             if (p instanceof SingleParam sp) {
-                if (sp.type() instanceof BlobType || sp.type() instanceof StreamInType)
+                ParameterType resolved = api.resolve(sp.type());
+                if (resolved instanceof BlobType || resolved instanceof StreamInType)
                     return "application/octet-stream";
             }
             return "application/json";

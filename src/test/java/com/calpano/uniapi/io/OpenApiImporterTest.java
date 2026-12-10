@@ -71,7 +71,7 @@ class OpenApiImporterTest {
         SingleParam body = (SingleParam) findParam(createPet, "body");
         assertThat(body.binding()).isEqualTo(ParameterBinding.BODY);
         assertThat(body.required()).isTrue();
-        assertThat(body.type()).isInstanceOf(ObjectType.class);
+        assertThat(api.resolve(body.type())).isInstanceOf(ObjectType.class);
 
         assertThat(createPet.errors()).hasSize(1);
         assertThat(createPet.errors().get(0).httpStatus()).isEqualTo(422);
@@ -165,5 +165,77 @@ class OpenApiImporterTest {
         assertThat(imported.name()).isEqualTo("Three Two");
         assertThat(imported.operations()).hasSize(1);
         assertThat(imported.operations().get(0).name()).isEqualTo("getItem");
+    }
+
+    // ── Named types ($ref) ────────────────────────────────────────────────────
+
+    @Test
+    void recursiveSchemaRoundTrips() {
+        String spec = """
+                openapi: 3.0.3
+                info: { title: Tree, version: "1" }
+                paths:
+                  /nodes:
+                    get:
+                      operationId: getTree
+                      responses:
+                        "200":
+                          description: ok
+                          content:
+                            application/json:
+                              schema: { $ref: '#/components/schemas/Node' }
+                components:
+                  schemas:
+                    Node:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        children:
+                          type: array
+                          items: { $ref: '#/components/schemas/Node' }
+                """;
+        ApiDefinition tree = OpenApiImporter.fromString(spec);
+        assertThat(tree.operations().get(0).result().type()).isEqualTo(com.calpano.uniapi.model.ParamBuilder.typeRef("Node"));
+        ObjectType node = (ObjectType) tree.resolve(com.calpano.uniapi.model.ParamBuilder.typeRef("Node"));
+        assertThat(((ArrayType) node.properties().get("children")).items())
+                .isEqualTo(com.calpano.uniapi.model.ParamBuilder.typeRef("Node"));
+
+        ApiDefinition again = OpenApiImporter.fromString(OpenApiExporter.toYaml(tree));
+        assertThat(again.types()).isEqualTo(tree.types());
+    }
+
+    @Test
+    void allOfWithASingleRefStaysAReference() {
+        ApiDefinition def = OpenApiImporter.fromString("""
+                openapi: 3.0.3
+                info: { title: T, version: "1" }
+                paths:
+                  /x:
+                    get:
+                      operationId: getX
+                      responses:
+                        "200":
+                          description: ok
+                          content:
+                            application/json:
+                              schema:
+                                type: object
+                                properties:
+                                  pet:
+                                    description: the pet
+                                    allOf: [ { $ref: '#/components/schemas/Pet' } ]
+                                  dog:
+                                    allOf:
+                                      - $ref: '#/components/schemas/Pet'
+                                      - properties: { bark: { type: boolean } }
+                components:
+                  schemas:
+                    Pet: { type: object, required: [name], properties: { name: { type: string } } }
+                """);
+        ObjectType result = (ObjectType) def.resolve(def.operations().get(0).result().type());
+        assertThat(result.properties().get("pet")).isEqualTo(com.calpano.uniapi.model.ParamBuilder.typeRef("Pet"));
+        ObjectType dog = (ObjectType) result.properties().get("dog");
+        assertThat(dog.properties().keySet()).containsExactly("name", "bark");
+        assertThat(dog.required()).containsExactly("name");
     }
 }

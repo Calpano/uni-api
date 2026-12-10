@@ -152,6 +152,23 @@ Full type reference (`ParamBuilder`): `stringType`, `secretType`, `numberType`, 
 
 Auth schemes (`AuthBuilder`): `bearerAuth`, `apiKey`, `oauthAuth` + `oauthFlow`, `envVarAuth`, `mtls`.
 
+Named types: register a type once and refer to it anywhere, including from inside itself.
+
+[source,java]
+----
+api("shop", "1.0")
+    .type("Pet", objectType()
+        .property("name", stringType().build())
+        .property("friends", arrayType(typeRef("Pet")).build())
+        .build())
+    .operation(operation("getPet").result(result(typeRef("Pet")).build()).build())
+    .build();
+----
+
+Named types map to `components/schemas` and `$ref` in OpenAPI.
+The importer keeps each `$ref` as a `typeRef`, so an imported spec re-exports at its original size.
+Adapters that need the structure behind a reference call `ApiDefinition.resolve(type)`.
+
 == License
 
 Copyright 2026 IT-Beratung Dr. Max Völkel.

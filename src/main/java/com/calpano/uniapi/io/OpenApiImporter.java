@@ -7,6 +7,7 @@ import com.calpano.uniapi.model.auth.*;
 import com.calpano.uniapi.model.core.*;
 import com.calpano.uniapi.model.param.*;
 import io.swagger.parser.OpenAPIParser;
+import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.PathItem;
 import io.swagger.v3.oas.models.media.MediaType;
@@ -39,7 +40,8 @@ import java.util.regex.Pattern;
  *   <li>Request body → {@code body} {@link SingleParam} with {@link ParameterBinding#BODY}</li>
  *   <li>2xx response → {@link OperationResult}; 4xx/5xx → {@link OperationError} with {@link ErrorCategory}</li>
  *   <li>Security schemes → {@link AuthScheme} subtypes; added as API-level defaults</li>
- *   <li>JSON Schema types → {@link ParameterType} hierarchy</li>
+ *   <li>JSON Schema types → {@link ParameterType} hierarchy; {@code components/schemas} → named types
+ *       ({@link ApiDefinition#types()}), and each schema {@code $ref} → a {@link TypeRef}</li>
  * </ul>
  */
 public class OpenApiImporter {
@@ -121,13 +123,13 @@ public class OpenApiImporter {
         ModelBuilder.ApiDefinitionBuilder api = ModelBuilder.api(name, version);
         if (openAPI.getInfo() != null && openAPI.getInfo().getDescription() != null)
             api.description(openAPI.getInfo().getDescription());
+        Ctx ctx = new Ctx(openAPI.getComponents() != null ? openAPI.getComponents() : new Components(), api);
 
         // Security schemes → API-level auth defaults
-        Map<String, AuthScheme> authById = new LinkedHashMap<>();
-        if (openAPI.getComponents() != null && openAPI.getComponents().getSecuritySchemes() != null) {
-            openAPI.getComponents().getSecuritySchemes().forEach((id, scheme) -> {
+        if (ctx.components.getSecuritySchemes() != null) {
+            ctx.components.getSecuritySchemes().forEach((id, scheme) -> {
                 AuthScheme auth = convertSecurityScheme(scheme);
-                if (auth != null) { authById.put(id, auth); api.auth(auth); }
+                if (auth != null) api.auth(auth);
             });
         }
 
@@ -136,28 +138,104 @@ public class OpenApiImporter {
         List<Operation> ungrouped = new ArrayList<>();
 
         if (openAPI.getPaths() != null) {
-            openAPI.getPaths().forEach((path, pathItem) ->
+            openAPI.getPaths().forEach((path, item) -> {
+                PathItem pathItem = ctx.deref(item);
                 pathItem.readOperationsMap().forEach((method, op) -> {
-                    Operation converted = convertOperation(path, method.name(), op, pathItem);
+                    Operation converted = convertOperation(ctx, path, method.name(), op, pathItem);
                     List<String> tags = op.getTags();
                     if (tags != null && !tags.isEmpty()) {
                         groups.computeIfAbsent(tags.get(0), ModelBuilder::group).operation(converted);
                     } else {
                         ungrouped.add(converted);
                     }
-                })
-            );
+                });
+            });
         }
+
+        // Every named schema becomes a named type, used or not, in the order of the document
+        if (ctx.components.getSchemas() != null)
+            ctx.components.getSchemas().keySet().forEach(ctx::register);
 
         groups.values().forEach(g -> api.group(g.build()));
         ungrouped.forEach(api::operation);
         return api.build();
     }
 
+    /**
+     * State of one import. {@code $ref}s to schemas become {@link TypeRef}s; every referenced schema is
+     * converted once and registered as a named type. References to parameters, request bodies,
+     * responses and path items are looked up in {@code components} and inlined.
+     */
+    private static final class Ctx {
+        final Components components;
+        final ModelBuilder.ApiDefinitionBuilder api;
+        /** Schema names registered, or being converted right now (so recursion stops at the reference). */
+        final Set<String> named = new HashSet<>();
+
+        Ctx(Components components, ModelBuilder.ApiDefinitionBuilder api) {
+            this.components = components;
+            this.api = api;
+        }
+
+        /** Registers the component schema {@code name} as a named type; false if there is no such schema. */
+        boolean register(String name) {
+            if (named.contains(name)) return true;
+            Schema<?> schema = components.getSchemas() != null ? components.getSchemas().get(name) : null;
+            if (schema == null) return false;
+            named.add(name);
+            api.type(name, schemaToType(this, schema));
+            return true;
+        }
+
+        @Nullable Schema<?> schema(String ref) {
+            return components.getSchemas() != null ? components.getSchemas().get(refName(ref)) : null;
+        }
+
+        io.swagger.v3.oas.models.parameters.Parameter deref(io.swagger.v3.oas.models.parameters.Parameter p) {
+            return follow(p, io.swagger.v3.oas.models.parameters.Parameter::get$ref, components.getParameters());
+        }
+
+        RequestBody deref(RequestBody rb) {
+            return follow(rb, RequestBody::get$ref, components.getRequestBodies());
+        }
+
+        ApiResponse deref(ApiResponse r) {
+            return follow(r, ApiResponse::get$ref, components.getResponses());
+        }
+
+        PathItem deref(PathItem item) {
+            return follow(item, PathItem::get$ref, components.getPathItems());
+        }
+
+        /** Follows local {@code $ref}s through {@code table}; stops at a reference it cannot follow. */
+        private static <T> T follow(T value, java.util.function.Function<T, @Nullable String> ref,
+                                    @Nullable Map<String, T> table) {
+            T current = value;
+            Set<String> seen = new HashSet<>();
+            while (ref.apply(current) != null && table != null) {
+                String name = refName(ref.apply(current));
+                T next = table.get(name);
+                if (next == null || !seen.add(name)) break;
+                current = next;
+            }
+            return current;
+        }
+    }
+
+    /**
+     * Last segment of a local {@code $ref} such as {@code #/components/schemas/Pet}, unescaped
+     * per JSON Pointer ({@code ~1} → {@code /}, {@code ~0} → {@code ~}) and URL decoding.
+     */
+    static String refName(String ref) {
+        String last = ref.substring(ref.lastIndexOf('/') + 1);
+        last = java.net.URLDecoder.decode(last.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8);
+        return last.replace("~1", "/").replace("~0", "~");
+    }
+
     // ── Operation conversion ──────────────────────────────────────────────────
 
     private static Operation convertOperation(
-            String path, String httpMethodName,
+            Ctx ctx, String path, String httpMethodName,
             io.swagger.v3.oas.models.Operation op, PathItem pathItem) {
 
         String name = op.getOperationId() != null ? op.getOperationId()
@@ -172,26 +250,29 @@ public class OpenApiImporter {
         // Parameters: merge path-level + operation-level (operation wins on name clash)
         Map<String, io.swagger.v3.oas.models.parameters.Parameter> paramMap = new LinkedHashMap<>();
         if (pathItem.getParameters() != null)
-            pathItem.getParameters().forEach(p -> { if (p.getName() != null) paramMap.put(p.getName(), p); });
+            pathItem.getParameters().stream().map(ctx::deref)
+                    .forEach(p -> { if (p.getName() != null) paramMap.put(p.getName(), p); });
         if (op.getParameters() != null)
-            op.getParameters().forEach(p -> { if (p.getName() != null) paramMap.put(p.getName(), p); });
-        paramMap.values().stream().map(OpenApiImporter::convertParameter)
+            op.getParameters().stream().map(ctx::deref)
+                    .forEach(p -> { if (p.getName() != null) paramMap.put(p.getName(), p); });
+        paramMap.values().stream().map(p -> convertParameter(ctx, p))
                 .filter(Objects::nonNull).forEach(builder::param);
 
         // Request body
         if (op.getRequestBody() != null) {
-            Parameter bodyParam = convertRequestBody(op.getRequestBody());
+            Parameter bodyParam = convertRequestBody(ctx, ctx.deref(op.getRequestBody()));
             if (bodyParam != null) builder.param(bodyParam);
         }
 
         // Responses
         if (op.getResponses() != null) {
-            op.getResponses().forEach((statusCode, response) -> {
+            op.getResponses().forEach((statusCode, r) -> {
                 if ("default".equals(statusCode)) return;
+                ApiResponse response = ctx.deref(r);
                 try {
                     int code = Integer.parseInt(statusCode);
                     if (code >= 200 && code < 300) {
-                        OperationResult result = convertSuccessResponse(response);
+                        OperationResult result = convertSuccessResponse(ctx, response);
                         if (result != null) builder.result(result);
                     } else {
                         builder.error(convertErrorResponse(code, response));
@@ -205,10 +286,10 @@ public class OpenApiImporter {
 
     // ── Parameter conversion ──────────────────────────────────────────────────
 
-    private static @Nullable Parameter convertParameter(io.swagger.v3.oas.models.parameters.Parameter p) {
+    private static @Nullable Parameter convertParameter(Ctx ctx, io.swagger.v3.oas.models.parameters.Parameter p) {
         if (p.getName() == null) return null;
 
-        ParameterType type = p.getSchema() != null ? schemaToType(p.getSchema())
+        ParameterType type = p.getSchema() != null ? schemaToType(ctx, p.getSchema())
                 : ParamBuilder.stringType().build();
         ParameterBinding binding = switch (nvl(p.getIn(), "query")) {
             case "path"   -> ParameterBinding.PATH;
@@ -224,12 +305,12 @@ public class OpenApiImporter {
         return b.build();
     }
 
-    private static @Nullable Parameter convertRequestBody(RequestBody rb) {
+    private static @Nullable Parameter convertRequestBody(Ctx ctx, RequestBody rb) {
         if (rb.getContent() == null || rb.getContent().isEmpty()) return null;
 
         Map.Entry<String, MediaType> first = rb.getContent().entrySet().iterator().next();
         Schema<?> schema = first.getValue().getSchema();
-        ParameterType type = schema != null ? schemaToType(schema) : ParamBuilder.objectType().build();
+        ParameterType type = schema != null ? schemaToType(ctx, schema) : ParamBuilder.objectType().build();
 
         ParamBuilder.SingleParamBuilder b = ParamBuilder.single("body", type)
                 .binding(ParameterBinding.BODY)
@@ -240,13 +321,13 @@ public class OpenApiImporter {
 
     // ── Response conversion ───────────────────────────────────────────────────
 
-    private static @Nullable OperationResult convertSuccessResponse(ApiResponse response) {
+    private static @Nullable OperationResult convertSuccessResponse(Ctx ctx, ApiResponse response) {
         if (response.getContent() == null || response.getContent().isEmpty()) return null;
 
         Map.Entry<String, MediaType> first = response.getContent().entrySet().iterator().next();
         String contentType = first.getKey();
         Schema<?> schema = first.getValue().getSchema();
-        ParameterType type = schema != null ? schemaToType(schema) : ParamBuilder.stringType().build();
+        ParameterType type = schema != null ? schemaToType(ctx, schema) : ParamBuilder.stringType().build();
 
         boolean streaming = "text/event-stream".equals(contentType)
                 || "application/x-ndjson".equals(contentType)
@@ -331,10 +412,17 @@ public class OpenApiImporter {
     // ── Schema → ParameterType ────────────────────────────────────────────────
 
     @SuppressWarnings({"rawtypes"})
-    private static ParameterType schemaToType(Schema<?> schema) {
+    private static ParameterType schemaToType(Ctx ctx, Schema<?> schema) {
         if (schema == null) return ParamBuilder.stringType().build();
 
-        String type   = schema.getType();
+        // A reference to a named schema stays a reference
+        if (schema.get$ref() != null) {
+            String name = refName(schema.get$ref());
+            return ctx.register(name) ? ParamBuilder.typeRef(name) : ParamBuilder.stringType().build();
+        }
+        if (schema.getAllOf() != null && !schema.getAllOf().isEmpty()) return mergeAllOf(ctx, schema);
+
+        String type   = typeOf(schema);
         String format = schema.getFormat();
 
         // Binary data
@@ -357,7 +445,7 @@ public class OpenApiImporter {
             case "boolean" -> ParamBuilder.booleanType();
             case "array"   -> {
                 Schema<?> items = schema.getItems();
-                ParameterType itemType = items != null ? schemaToType(items) : ParamBuilder.stringType().build();
+                ParameterType itemType = items != null ? schemaToType(ctx, items) : ParamBuilder.stringType().build();
                 ParamBuilder.ArrayTypeBuilder b = ParamBuilder.arrayType(itemType);
                 if (schema.getMinItems() != null) b.minItems(schema.getMinItems());
                 if (schema.getMaxItems() != null) b.maxItems(schema.getMaxItems());
@@ -367,7 +455,7 @@ public class OpenApiImporter {
                 ParamBuilder.ObjectTypeBuilder b = ParamBuilder.objectType();
                 if (schema.getProperties() != null)
                     schema.getProperties()
-                            .forEach((k, v) -> b.property(k, schemaToType(v)));
+                            .forEach((k, v) -> b.property(k, schemaToType(ctx, v)));
                 if (schema.getRequired() != null)
                     b.required(schema.getRequired().toArray(new String[0]));
                 if (Boolean.TRUE.equals(schema.getAdditionalProperties()))
@@ -381,10 +469,64 @@ public class OpenApiImporter {
                 if (schema.getPattern()   != null) b.pattern(schema.getPattern());
                 if (format                != null) b.format(format);
                 if (schema.getEnum()      != null)
-                    b.enumValues(schema.getEnum().stream().map(Object::toString).toArray(String[]::new));
+                    b.enumValues(schema.getEnum().stream().filter(Objects::nonNull).map(Object::toString).toArray(String[]::new));
                 yield b.build();
             }
         };
+    }
+
+    /**
+     * The JSON type of a schema: {@code type}, else the single non-null entry of the 3.1 {@code type}
+     * array, else {@code object} when it has properties.
+     */
+    private static @Nullable String typeOf(Schema<?> schema) {
+        if (schema.getType() != null) return schema.getType();
+        if (schema.getTypes() != null) {
+            List<String> types = schema.getTypes().stream().filter(t -> !"null".equals(t)).toList();
+            if (types.size() == 1) return types.get(0);
+        }
+        if (schema.getProperties() != null) return "object";
+        return null;
+    }
+
+    /**
+     * {@code allOf}: an object with the properties and required names of every part, following
+     * {@code $ref}s (the named parts stay registered as types of their own).
+     * A lone part with nothing beside it, as in {@code allOf: [$ref]} written to attach a description
+     * to a reference, is that part's own type, so a reference stays a reference.
+     */
+    private static ParameterType mergeAllOf(Ctx ctx, Schema<?> schema) {
+        if (schema.getAllOf().size() == 1 && schema.getProperties() == null)
+            return schemaToType(ctx, schema.getAllOf().get(0));
+        ParamBuilder.ObjectTypeBuilder b = ParamBuilder.objectType();
+        Set<String> required = new LinkedHashSet<>();
+        boolean[] additional = {false};
+        List<Schema<?>> parts = new ArrayList<>();
+        collectAllOfParts(ctx, schema, parts, new HashSet<>());
+        for (Schema<?> part : parts) {
+            if (part.getProperties() != null) part.getProperties().forEach((k, v) -> b.property(k, schemaToType(ctx, v)));
+            if (part.getRequired() != null) required.addAll(part.getRequired());
+            if (Boolean.TRUE.equals(part.getAdditionalProperties())) additional[0] = true;
+        }
+        if (!required.isEmpty()) b.required(required.toArray(new String[0]));
+        if (additional[0]) b.additionalProperties(true);
+        return b.build();
+    }
+
+    private static void collectAllOfParts(Ctx ctx, Schema<?> schema, List<Schema<?>> into, Set<String> seenRefs) {
+        if (schema.get$ref() != null) {
+            String ref = schema.get$ref();
+            if (!seenRefs.add(ref)) return;
+            Schema<?> target = ctx.schema(ref);
+            if (target != null) {
+                ctx.register(refName(ref));
+                collectAllOfParts(ctx, target, into, seenRefs);
+            }
+            return;
+        }
+        into.add(schema);
+        if (schema.getAllOf() != null)
+            for (Schema<?> part : schema.getAllOf()) collectAllOfParts(ctx, part, into, seenRefs);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -392,7 +534,8 @@ public class OpenApiImporter {
     private static ParseOptions resolveOptions() {
         ParseOptions opts = new ParseOptions();
         opts.setResolve(true);
-        opts.setResolveFully(true);
+        // Keep internal $refs: schema refs become TypeRefs, the others are followed by Ctx
+        opts.setResolveFully(false);
         return opts;
     }
 

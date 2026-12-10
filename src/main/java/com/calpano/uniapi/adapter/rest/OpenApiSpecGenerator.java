@@ -18,6 +18,7 @@ import com.calpano.uniapi.model.param.ObjectType;
 import com.calpano.uniapi.model.param.Parameter;
 import com.calpano.uniapi.model.param.ParameterSource;
 import com.calpano.uniapi.model.param.ParameterType;
+import com.calpano.uniapi.model.param.TypeRef;
 import com.calpano.uniapi.model.param.PositionalParam;
 import com.calpano.uniapi.model.param.SecretType;
 import com.calpano.uniapi.model.param.SingleParam;
@@ -39,6 +40,8 @@ import java.util.Map;
  *   <li>{@link ParameterSource#AUTH} params → additionally documented via
  *       {@code x-auth-param: true}</li>
  *   <li>Security schemes derived from the first entry in the definition's {@code auth()} list</li>
+ *   <li>Named types ({@link ApiDefinition#types()}) → {@code components/schemas}; a {@link TypeRef}
+ *       → {@code $ref}</li>
  * </ul>
  */
 public class OpenApiSpecGenerator {
@@ -55,10 +58,17 @@ public class OpenApiSpecGenerator {
         // ── security schemes (first auth scheme from the list) ────────────────
         AuthScheme primaryAuth = def.auth().isEmpty() ? null : def.auth().get(0);
         Map<String, Object> securitySchemes = buildSecuritySchemes(primaryAuth);
+        Map<String, Object> components = new LinkedHashMap<>();
         if (!securitySchemes.isEmpty()) {
-            spec.put("components", Map.of("securitySchemes", securitySchemes));
+            components.put("securitySchemes", securitySchemes);
             spec.put("security", List.of(Map.of(securitySchemes.keySet().iterator().next(), List.of())));
         }
+        if (!def.types().isEmpty()) {
+            Map<String, Object> schemas = new LinkedHashMap<>();
+            def.types().forEach((name, type) -> schemas.put(name, typeToSchema(type)));
+            components.put("schemas", schemas);
+        }
+        if (!components.isEmpty()) spec.put("components", components);
 
         // ── paths ─────────────────────────────────────────────────────────────
         Map<String, Object> paths = new LinkedHashMap<>();
@@ -95,6 +105,10 @@ public class OpenApiSpecGenerator {
 
         for (Parameter p : op.params()) {
             Map<String, Object> propSchema = paramToSchema(p);
+            if ((p.source() == ParameterSource.AUTH || p.description() != null) && propSchema.containsKey("$ref")) {
+                // keys next to $ref are ignored in OpenAPI 3.0: wrap the reference
+                propSchema = new LinkedHashMap<>(Map.of("allOf", List.of(propSchema)));
+            }
             if (p.source() == ParameterSource.AUTH) propSchema.put("x-auth-param", true);
             if (p.description() != null) propSchema.put("description", p.description());
             properties.put(p.name(), propSchema);
@@ -141,9 +155,20 @@ public class OpenApiSpecGenerator {
             case StringType ignored   -> new LinkedHashMap<>(Map.of("type", "string"));
             case NumberType ignored   -> new LinkedHashMap<>(Map.of("type", "number"));
             case BooleanType ignored  -> new LinkedHashMap<>(Map.of("type", "boolean"));
-            case ArrayType ignored    -> new LinkedHashMap<>(Map.of("type", "array", "items", Map.of("type", "string")));
-            case ObjectType ignored   -> new LinkedHashMap<>(Map.of("type", "object"));
+            case ArrayType at         -> new LinkedHashMap<>(Map.of("type", "array", "items", typeToSchema(at.items())));
+            case ObjectType ot        -> {
+                Map<String, Object> s = new LinkedHashMap<>();
+                s.put("type", "object");
+                if (!ot.properties().isEmpty()) {
+                    Map<String, Object> props = new LinkedHashMap<>();
+                    ot.properties().forEach((k, v) -> props.put(k, typeToSchema(v)));
+                    s.put("properties", props);
+                }
+                if (!ot.required().isEmpty()) s.put("required", ot.required());
+                yield s;
+            }
             case BinaryType ignored   -> new LinkedHashMap<>(Map.of("type", "string", "format", "binary"));
+            case TypeRef ref          -> new LinkedHashMap<>(Map.of("$ref", "#/components/schemas/" + ref.name()));
         };
     }
 

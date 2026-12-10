@@ -64,8 +64,8 @@ public class UniApiCliRunner {
         rootSpec.version(def.name() + " " + def.version());
         if (def.description() != null) rootSpec.usageMessage().description(def.description());
 
-        addOperationsToSpec(rootSpec, def.operations());
-        addGroupsToSpec(rootSpec, def.groups());
+        addOperationsToSpec(def, rootSpec, def.operations());
+        addGroupsToSpec(def, rootSpec, def.groups());
 
         CommandLine cl = new CommandLine(rootSpec);
         cl.setOut(out);
@@ -80,25 +80,25 @@ public class UniApiCliRunner {
         return cl.execute(args);
     }
 
-    private void addOperationsToSpec(CommandSpec parentSpec, List<Operation> operations) {
+    private void addOperationsToSpec(ApiDefinition def, CommandSpec parentSpec, List<Operation> operations) {
         for (Operation op : operations) {
-            CommandSpec subSpec = buildSubcommand(op);
+            CommandSpec subSpec = buildSubcommand(def, op);
             parentSpec.addSubcommand(op.name(), new CommandLine(subSpec));
         }
     }
 
-    private void addGroupsToSpec(CommandSpec parentSpec, List<OperationGroup> groups) {
+    private void addGroupsToSpec(ApiDefinition def, CommandSpec parentSpec, List<OperationGroup> groups) {
         for (OperationGroup group : groups) {
             CommandSpec groupSpec = CommandSpec.create();
             groupSpec.name(group.name()).mixinStandardHelpOptions(true);
             if (group.description() != null) groupSpec.usageMessage().description(group.description());
-            addOperationsToSpec(groupSpec, group.operations());
-            addGroupsToSpec(groupSpec, group.nested());
+            addOperationsToSpec(def, groupSpec, group.operations());
+            addGroupsToSpec(def, groupSpec, group.nested());
             parentSpec.addSubcommand(group.name(), new CommandLine(groupSpec));
         }
     }
 
-    private CommandSpec buildSubcommand(Operation op) {
+    private CommandSpec buildSubcommand(ApiDefinition def, Operation op) {
         Map<String, Object> argsMap = new HashMap<>();
 
         Runnable runnable = () -> {
@@ -128,7 +128,8 @@ public class UniApiCliRunner {
                 subSpec.add(builder.build());
 
             } else if (param instanceof SingleParam single) {
-                if (single.type() instanceof StreamInType) {
+                ParameterType type = def.resolve(single.type());
+                if (type instanceof StreamInType) {
                     OptionSpec.Builder builder = OptionSpec.builder("--" + single.name())
                             .type(String.class)
                             .paramLabel("<file|->")
@@ -138,32 +139,33 @@ public class UniApiCliRunner {
                     builder.description(desc);
                     subSpec.add(builder.build());
                 } else {
-                    boolean isPromptSecret = single.type() instanceof SecretType secret
+                    boolean isPromptSecret = type instanceof SecretType secret
                             && secret.delivery().contains(SecretDelivery.PROMPT);
                     OptionSpec.Builder builder = OptionSpec.builder("--" + single.name())
                             .type(String.class)
-                            .paramLabel(isPromptSecret ? "<secret|->" : typeLabel(single.type()))
+                            .paramLabel(isPromptSecret ? "<secret|->" : typeLabel(type))
                             .setter(isPromptSecret
                                     ? buildPasswordSetter(argsMap, single.name())
                                     : buildSetter(argsMap, single.name()));
                     if (single.shortAlias() != null) builder.names("--" + single.name(), "-" + single.shortAlias());
                     if (single.description() != null) builder.description(single.description());
-                    if (single.type() instanceof StringType st && !st.enumValues().isEmpty()) {
+                    if (type instanceof StringType st && !st.enumValues().isEmpty()) {
                         builder.completionCandidates(st.enumValues());
                     }
                     subSpec.add(builder.build());
                 }
 
             } else if (param instanceof ListParam listParam) {
+                ParameterType itemType = def.resolve(listParam.itemType());
                 OptionSpec.Builder builder = OptionSpec.builder("--" + listParam.name())
                         .type(String[].class)
                         .arity("0..*")
-                        .paramLabel(typeLabel(listParam.itemType()))
+                        .paramLabel(typeLabel(itemType))
                         .getter(buildListGetter(argsMap, listParam.name()))
                         .setter(buildListSetter(argsMap, listParam.name()));
                 if (listParam.shortAlias() != null) builder.names("--" + listParam.name(), "-" + listParam.shortAlias());
                 if (listParam.description() != null) builder.description(listParam.description());
-                if (listParam.itemType() instanceof StringType st && !st.enumValues().isEmpty()) {
+                if (itemType instanceof StringType st && !st.enumValues().isEmpty()) {
                     builder.completionCandidates(st.enumValues());
                 }
                 subSpec.add(builder.build());
@@ -171,7 +173,7 @@ public class UniApiCliRunner {
             } else if (param instanceof PositionalParam positional) {
                 String key = positional.name().isEmpty() ? "#" + positional.index() : positional.name();
                 String label = positional.name().isEmpty() ? "arg" + positional.index() : positional.name();
-                if (positional.type() instanceof StreamInType) {
+                if (def.resolve(positional.type()) instanceof StreamInType) {
                     PositionalParamSpec.Builder builder = PositionalParamSpec.builder()
                             .paramLabel("<file|->")
                             .index(String.valueOf(positional.index()))

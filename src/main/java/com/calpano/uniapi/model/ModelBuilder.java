@@ -162,6 +162,7 @@ public class ModelBuilder {
         private List<AuthScheme>     auth        = new ArrayList<>();
         private List<Resource>       resources   = new ArrayList<>();
         private List<Prompt>         prompts     = new ArrayList<>();
+        private final Map<String, ParameterType> types = new LinkedHashMap<>();
 
         private ApiDefinitionBuilder(String name, String version) { this.name = name; this.version = version; }
         public ApiDefinitionBuilder description(String v)   { description = v;      return this; }
@@ -170,10 +171,19 @@ public class ModelBuilder {
         public ApiDefinitionBuilder auth(AuthScheme v)      { auth.add(v);          return this; }
         public ApiDefinitionBuilder resource(Resource v)    { resources.add(v);     return this; }
         public ApiDefinitionBuilder prompt(Prompt v)        { prompts.add(v);       return this; }
+        /** Registers a named type, to be referenced with {@link ParamBuilder#typeRef(String)}. */
+        public ApiDefinitionBuilder type(String typeName, ParameterType v) {
+            if (types.putIfAbsent(typeName, v) != null)
+                throw new IllegalArgumentException("Type '" + typeName + "' is already defined");
+            return this;
+        }
+        /** @throws IllegalArgumentException if a {@link TypeRef} names no registered type, or references only loop */
         public ApiDefinition build() {
-            return new ApiDefinitionImpl(name, version, description,
+            ApiDefinition def = new ApiDefinitionImpl(name, version, description,
                     List.copyOf(operations), List.copyOf(groups), List.copyOf(auth),
-                    List.copyOf(resources), List.copyOf(prompts));
+                    List.copyOf(resources), List.copyOf(prompts), types);
+            checkTypeRefs(def);
+            return def;
         }
     }
 
@@ -247,6 +257,42 @@ public class ModelBuilder {
         }
     }
 
+    // ── Type reference check ──────────────────────────────────────────────────
+
+    /** Every {@link TypeRef} anywhere in {@code def} must resolve to a type. */
+    static void checkTypeRefs(ApiDefinition def) {
+        List<ParameterType> roots = new ArrayList<>(def.types().values());
+        collectTypes(def.operations(), def.groups(), roots);
+        Set<ParameterType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Deque<ParameterType> todo = new ArrayDeque<>(roots);
+        while (!todo.isEmpty()) {
+            ParameterType t = todo.pop();
+            if (!visited.add(t)) continue;
+            switch (t) {
+                case TypeRef ref   -> def.resolve(ref);
+                case ArrayType at  -> todo.push(at.items());
+                case ObjectType ot -> ot.properties().values().forEach(todo::push);
+                default            -> { }
+            }
+        }
+    }
+
+    private static void collectTypes(List<Operation> ops, List<OperationGroup> groups, List<ParameterType> into) {
+        for (Operation op : ops) {
+            for (Parameter p : op.params()) {
+                switch (p) {
+                    case SingleParam s     -> into.add(s.type());
+                    case ListParam l       -> into.add(l.itemType());
+                    case PositionalParam q -> into.add(q.type());
+                    default                -> { }
+                }
+            }
+            if (op.result() != null) into.add(op.result().type());
+            for (Callback cb : op.callbacks()) collectTypes(List.of(cb.payload()), List.of(), into);
+        }
+        for (OperationGroup g : groups) collectTypes(g.operations(), g.nested(), into);
+    }
+
     // ── Jackson mixins ────────────────────────────────────────────────────────
 
     @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "@type")
@@ -260,7 +306,8 @@ public class ModelBuilder {
         @JsonSubTypes.Type(value = ObjectTypeImpl.class,    name = "object"),
         @JsonSubTypes.Type(value = BlobTypeImpl.class,      name = "blob"),
         @JsonSubTypes.Type(value = StreamInTypeImpl.class,  name = "streamIn"),
-        @JsonSubTypes.Type(value = StreamOutTypeImpl.class, name = "streamOut")
+        @JsonSubTypes.Type(value = StreamOutTypeImpl.class, name = "streamOut"),
+        @JsonSubTypes.Type(value = TypeRefImpl.class,       name = "ref")
     })
     private interface ParameterTypeMixin {}
 

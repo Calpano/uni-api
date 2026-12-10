@@ -1,5 +1,7 @@
 package com.calpano.uniapi.io;
 
+import com.calpano.uniapi.model.ParamBuilder;
+
 import com.calpano.uniapi.model.core.*;
 import com.calpano.uniapi.model.param.*;
 import io.swagger.v3.oas.models.OpenAPI;
@@ -118,7 +120,7 @@ class OpenApiRoundTripTest {
             Parameter body = findParam(createOrder, "body");
             assertThat(body.binding()).isEqualTo(ParameterBinding.BODY);
             assertThat(body.required()).isTrue();
-            assertThat(((SingleParam) body).type()).isInstanceOf(ObjectType.class);
+            assertThat(uniApi.resolve(((SingleParam) body).type())).isInstanceOf(ObjectType.class);
         }
 
         @Test
@@ -127,7 +129,7 @@ class OpenApiRoundTripTest {
             Operation getOrder = findUniOp(uniApi, "getOrder");
             assertThat(getOrder.result()).isNotNull();
             assertThat(getOrder.result().contentType()).isEqualTo("application/json");
-            assertThat(getOrder.result().type()).isInstanceOf(ObjectType.class);
+            assertThat(uniApi.resolve(getOrder.result().type())).isInstanceOf(ObjectType.class);
         }
 
         @Test
@@ -191,9 +193,21 @@ class OpenApiRoundTripTest {
         @DisplayName("Nested object schema properties survive")
         void nestedObjectSchema() {
             Operation createOrder = findUniOp(uniApi, "createOrder");
-            ObjectType body = (ObjectType) ((SingleParam) findParam(createOrder, "body")).type();
+            ObjectType body = (ObjectType) uniApi.resolve(((SingleParam) findParam(createOrder, "body")).type());
             assertThat(body.properties()).containsKey("items");
             assertThat(body.properties().get("items")).isInstanceOf(ArrayType.class);
+        }
+
+        @Test
+        @DisplayName("Named schemas: components/schemas become named types, $refs become TypeRefs, and back")
+        void namedSchemas() {
+            assertThat(uniApi.types().keySet()).containsAtLeast("Order", "NewOrder");
+            Operation getOrder = findUniOp(uniApi, "getOrder");
+            assertThat(getOrder.result().type()).isEqualTo(ParamBuilder.typeRef("Order"));
+
+            assertThat(reExported.getComponents().getSchemas().keySet()).containsAtLeast("Order", "NewOrder");
+            assertThat(uniApi2.types().keySet()).containsExactlyElementsIn(uniApi.types().keySet()).inOrder();
+            assertThat(uniApi2.types()).isEqualTo(uniApi.types());
         }
 
         @Test
@@ -257,15 +271,6 @@ class OpenApiRoundTripTest {
 
             assertWithMessage("getOrder and deleteOrder should be on DIFFERENT paths after round-trip")
                     .that(getPath).isNotEqualTo(deletePath);
-        }
-
-        @Test
-        @DisplayName("LOST: components/schemas — $refs are inlined, no named schemas in re-export")
-        void componentsSchemasLost() {
-            assertWithMessage("components/schemas should be absent after round-trip")
-                    .that(reExported.getComponents() == null
-                            || reExported.getComponents().getSchemas() == null
-                            || reExported.getComponents().getSchemas().isEmpty()).isTrue();
         }
 
         @Test
@@ -350,7 +355,7 @@ class OpenApiRoundTripTest {
         void schemaDescriptionsLost() {
             // The Order schema has description: "An order record" but ParameterType has no description field.
             Operation getOrder = findUniOp(uniApi, "getOrder");
-            ObjectType order = (ObjectType) getOrder.result().type();
+            ObjectType order = (ObjectType) uniApi.resolve(getOrder.result().type());
             // No way to retrieve the schema description from ParameterType — it doesn't exist
             boolean hasDescriptionField = java.util.Arrays.stream(order.getClass().getDeclaredFields())
                     .anyMatch(f -> "description".equals(f.getName()));

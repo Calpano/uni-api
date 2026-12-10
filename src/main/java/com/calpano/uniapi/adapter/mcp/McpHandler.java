@@ -83,7 +83,7 @@ public class McpHandler {
             ObjectNode tool = mapper.createObjectNode();
             tool.put("name", op.name());
             if (op.description() != null) tool.put("description", op.description());
-            tool.set("inputSchema", buildInputSchema(op));
+            tool.set("inputSchema", buildInputSchema(def, op));
             tools.add(tool);
         }
 
@@ -154,7 +154,7 @@ public class McpHandler {
         return buildSuccessResponse(id, result);
     }
 
-    private ObjectNode buildInputSchema(Operation op) {
+    private ObjectNode buildInputSchema(ApiDefinition def, Operation op) {
         ObjectNode schema = mapper.createObjectNode();
         schema.put("type", "object");
         ObjectNode properties = mapper.createObjectNode();
@@ -165,14 +165,14 @@ public class McpHandler {
                 propNode.put("type", "boolean");
                 properties.set(param.name(), propNode);
             } else if (param instanceof SingleParam single) {
-                propNode.put("type", jsonTypeName(single.type()));
+                propNode.put("type", jsonTypeName(def.resolve(single.type())));
                 properties.set(single.name(), propNode);
             } else if (param instanceof ListParam) {
                 propNode.put("type", "array");
                 properties.set(param.name(), propNode);
             } else if (param instanceof PositionalParam positional) {
                 String key = positional.name().isEmpty() ? "#" + positional.index() : positional.name();
-                propNode.put("type", jsonTypeName(positional.type()));
+                propNode.put("type", jsonTypeName(def.resolve(positional.type())));
                 properties.set(key, propNode);
             }
         }
