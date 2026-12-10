@@ -1,5 +1,6 @@
 package com.calpano.uniapi.io;
 
+import com.calpano.uniapi.model.HttpPaths;
 import com.calpano.uniapi.model.auth.*;
 import com.calpano.uniapi.model.core.*;
 import com.calpano.uniapi.model.param.*;
@@ -34,7 +35,7 @@ import java.util.*;
  * Mapping summary:
  * <ul>
  *   <li>{@link ApiDefinition} metadata → {@code info}</li>
- *   <li>Each {@link Operation} → a path entry ({@code /{operationName}} + PATH params) + HTTP method</li>
+ *   <li>Each {@link Operation} → a path entry (its path, else one derived from its name) + HTTP method</li>
  *   <li>{@link OperationGroup} → OpenAPI {@code tag}; operations get the group name as their tag</li>
  *   <li>{@link SingleParam}/{@link Flag}/{@link ListParam} → query/path/header/cookie parameter or request body</li>
  *   <li>{@link PositionalParam} → path parameter</li>
@@ -45,7 +46,8 @@ import java.util.*;
  *   <li>{@link AuthScheme} subtypes → {@code components.securitySchemes} + global {@code security}</li>
  *   <li>{@link EnvVarAuth} → {@code x-env-var} extension (no native OpenAPI equivalent)</li>
  * </ul>
- * Path derivation: {@code /{operationName}} with {@code /{paramName}} appended for each PATH-bound parameter.
+ * Paths: the operation's own, else {@code /{operationName}} with {@code /{paramName}} appended for each
+ * PATH-bound parameter; see {@link HttpPaths#pathOf}.
  */
 public class OpenApiExporter {
 
@@ -169,7 +171,7 @@ public class OpenApiExporter {
 
         // NOTE: io.swagger.v3.oas.models.Operation is used via FQN to avoid clash with our Operation
         private void addOperation(Operation op, @Nullable String tag) {
-            String oasPath = derivePath(op);
+            String oasPath = HttpPaths.pathOf(op);
             PathItem pathItem = paths.computeIfAbsent(oasPath, k -> new PathItem());
 
             io.swagger.v3.oas.models.Operation oasOp = new io.swagger.v3.oas.models.Operation()
@@ -393,21 +395,6 @@ public class OpenApiExporter {
             return new StringSchema();
         }
 
-        // ── Path derivation ───────────────────────────────────────────────────
-
-        /**
-         * Derives the OpenAPI path: {@code /{operationName}} with {@code /{paramName}}
-         * appended for each PATH-bound parameter.
-         */
-        private String derivePath(Operation op) {
-            StringBuilder path = new StringBuilder("/").append(op.name());
-            op.params().stream()
-                    .filter(p -> effectiveBinding(p) == ParameterBinding.PATH)
-                    .map(Parameter::name)
-                    .forEach(n -> path.append("/{").append(n).append("}"));
-            return path.toString();
-        }
-
         // ── Helpers ───────────────────────────────────────────────────────────
 
         private static boolean isBodyBound(Parameter p) {
@@ -415,9 +402,7 @@ public class OpenApiExporter {
         }
 
         private static ParameterBinding effectiveBinding(Parameter p) {
-            if (p.binding() != null) return p.binding();
-            if (p instanceof PositionalParam) return ParameterBinding.PATH;
-            return ParameterBinding.QUERY;
+            return HttpPaths.bindingOf(p);
         }
 
         private static String toIn(ParameterBinding b) {

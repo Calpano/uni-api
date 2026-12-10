@@ -134,7 +134,7 @@ Code that uses the builders needs no change.
 | `types()`, `servers()`, `contact()`, `license()`, `resolve(type)`, `descriptionOf(type)`; four new components on `ApiDefinitionImpl`
 
 | `Operation`
-| `deprecated()`; a `boolean deprecated` component on `OperationImpl`
+| `deprecated()` and `path()`; a `String path` component after `httpMethod` and a `boolean deprecated` component on `OperationImpl`
 
 | `OperationResult`
 | `formats()` and `defaultFormat()` instead of `contentType()` and `acceptableContentTypes()`; `OperationResultImpl(type, formats, streaming)`
@@ -237,6 +237,10 @@ Tools that read only 3.0 need updating; most current generators and viewers read
 * A response with several media types is exported with one `content` entry per format, each with its schema.
 * Imports keep more than before: named schemas as `TypeRef`, schema descriptions, servers, contact, license, `deprecated`, nested tags, and every response media type.
 Code that walks an imported `ApiDefinition` meets `TypeRef` (see <<typeref>>), and an imported operation may now have formats that its server, not uni-api, produces.
+* An imported operation keeps its path, and the export writes it instead of one derived from the name.
+* A document whose path has a variable that the operation declares no parameter for no longer imports: such a document is wrong, though schema validators accept it.
+The error names the operation and the variable.
+To import it anyway, pass `ImportOptions.addMissingPathParameters()` to `fromFile`, `fromUrl` or `fromString`; it adds a required string parameter for each.
 `RemoteRestExecutor` handles those: it forwards the chosen media type.
 
 [[json]]

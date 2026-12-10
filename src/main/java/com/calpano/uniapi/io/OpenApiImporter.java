@@ -2,6 +2,7 @@ package com.calpano.uniapi.io;
 
 import com.calpano.uniapi.model.AuthBuilder;
 import com.calpano.uniapi.model.Formats;
+import com.calpano.uniapi.model.HttpPaths;
 import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.ParamBuilder;
 import com.calpano.uniapi.model.auth.*;
@@ -53,6 +54,11 @@ public class OpenApiImporter {
 
     /** Parses an OpenAPI file from disk (YAML or JSON), resolving all {@code $ref}s. */
     public static ApiDefinition fromFile(Path path) {
+        return fromFile(path, ImportOptions.DEFAULT);
+    }
+
+    /** Parses an OpenAPI file from disk (YAML or JSON) as {@code options} allow. */
+    public static ApiDefinition fromFile(Path path, ImportOptions options) {
         String location = path.toUri().toString();
         String content;
         try {
@@ -60,12 +66,17 @@ public class OpenApiImporter {
         } catch (IOException e) {
             throw new UncheckedIOException("Cannot read OpenAPI spec " + path, e);
         }
-        if (isOpenApi32(content)) return convert(requireParsed(parseAs31(content, location)));
-        return convert(requireParsed(new OpenAPIParser().readLocation(location, null, parseOptions(content))));
+        if (isOpenApi32(content)) return convert(requireParsed(parseAs31(content, location)), options);
+        return convert(requireParsed(new OpenAPIParser().readLocation(location, null, parseOptions(content))), options);
     }
 
     /** Parses an OpenAPI document from a URL string, resolving all {@code $ref}s. */
     public static ApiDefinition fromUrl(String url) {
+        return fromUrl(url, ImportOptions.DEFAULT);
+    }
+
+    /** Parses an OpenAPI document from a URL string as {@code options} allow. */
+    public static ApiDefinition fromUrl(String url, ImportOptions options) {
         // The text decides how to parse (3.2, external refs); the parser fetches it again itself,
         // so that it resolves relative $refs against the url
         String content;
@@ -74,15 +85,20 @@ public class OpenApiImporter {
         } catch (Exception e) {
             content = null;
         }
-        if (content != null && isOpenApi32(content)) return convert(requireParsed(parseAs31(content, url)));
+        if (content != null && isOpenApi32(content)) return convert(requireParsed(parseAs31(content, url)), options);
         ParseOptions opts = content != null ? parseOptions(content) : parseOptions(true);
-        return convert(requireParsed(new OpenAPIParser().readLocation(url, null, opts)));
+        return convert(requireParsed(new OpenAPIParser().readLocation(url, null, opts)), options);
     }
 
     /** Parses an OpenAPI document from a raw YAML/JSON string, resolving all {@code $ref}s. */
     public static ApiDefinition fromString(String content) {
-        if (isOpenApi32(content)) return convert(requireParsed(parseAs31(content, null)));
-        return convert(requireParsed(new OpenAPIParser().readContents(content, null, parseOptions(content))));
+        return fromString(content, ImportOptions.DEFAULT);
+    }
+
+    /** Parses an OpenAPI document from a raw YAML/JSON string as {@code options} allow. */
+    public static ApiDefinition fromString(String content, ImportOptions options) {
+        if (isOpenApi32(content)) return convert(requireParsed(parseAs31(content, null)), options);
+        return convert(requireParsed(new OpenAPIParser().readContents(content, null, parseOptions(content))), options);
     }
 
     // ── OpenAPI 3.2 shim ──────────────────────────────────────────────────────
@@ -118,7 +134,7 @@ public class OpenApiImporter {
 
     // ── Core conversion ───────────────────────────────────────────────────────
 
-    private static ApiDefinition convert(OpenAPI openAPI) {
+    private static ApiDefinition convert(OpenAPI openAPI, ImportOptions options) {
         String name    = openAPI.getInfo() != null ? nvl(openAPI.getInfo().getTitle(),   "unnamed") : "unnamed";
         String version = openAPI.getInfo() != null ? nvl(openAPI.getInfo().getVersion(), "1.0")     : "1.0";
 
@@ -126,7 +142,7 @@ public class OpenApiImporter {
         if (openAPI.getInfo() != null && openAPI.getInfo().getDescription() != null)
             api.description(openAPI.getInfo().getDescription());
         importInfoAndServers(openAPI, api);
-        Ctx ctx = new Ctx(openAPI.getComponents() != null ? openAPI.getComponents() : new Components(), api);
+        Ctx ctx = new Ctx(openAPI.getComponents() != null ? openAPI.getComponents() : new Components(), api, options);
 
         // Security schemes → API-level auth defaults
         if (ctx.components.getSecuritySchemes() != null) {
@@ -263,10 +279,12 @@ public class OpenApiImporter {
         final ModelBuilder.ApiDefinitionBuilder api;
         /** Schema names registered, or being converted right now (so recursion stops at the reference). */
         final Set<String> named = new HashSet<>();
+        final ImportOptions options;
 
-        Ctx(Components components, ModelBuilder.ApiDefinitionBuilder api) {
+        Ctx(Components components, ModelBuilder.ApiDefinitionBuilder api, ImportOptions options) {
             this.components = components;
             this.api = api;
+            this.options = options;
         }
 
         /** Registers the component schema {@code name} as a named type; false if there is no such schema. */
@@ -338,6 +356,7 @@ public class OpenApiImporter {
         String desc = op.getDescription() != null ? op.getDescription() : op.getSummary();
         if (desc != null) builder.description(desc);
         builder.httpMethod(toHttpMethod(httpMethodName));
+        builder.path(path);
         if (Boolean.TRUE.equals(op.getDeprecated())) builder.deprecated();
 
         // Parameters: merge path-level + operation-level (operation wins on name clash)
@@ -350,6 +369,15 @@ public class OpenApiImporter {
                     .forEach(p -> { if (p.getName() != null) paramMap.put(p.getName(), p); });
         paramMap.values().stream().map(p -> convertParameter(ctx, p))
                 .filter(Objects::nonNull).forEach(builder::param);
+        if (ctx.options.addsMissingPathParameters()) {
+            // Only on request: the document is wrong, and the caller has said to fix it this way
+            Set<String> declared = new HashSet<>();
+            paramMap.values().forEach(p -> { if ("path".equals(p.getIn())) declared.add(p.getName()); });
+            for (String v : HttpPaths.variables(path))
+                if (!declared.contains(v))
+                    builder.param(ParamBuilder.single(v, ParamBuilder.stringType().build())
+                            .binding(ParameterBinding.PATH).required(true).build());
+        }
 
         // Request body
         if (op.getRequestBody() != null) {

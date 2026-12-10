@@ -42,6 +42,13 @@ class OpenApiMassRoundTripTest {
      */
     static final Map<String, String> KNOWN_GAPS = Map.of();
 
+    /**
+     * Valid fixtures with an error a schema cannot see. The plain import must refuse each with this
+     * message; the import with {@link ImportOptions#addMissingPathParameters()} must work.
+     */
+    static final Map<String, String> FAULTY = Map.of(
+            "svix.json", "Operation 'v1.application.get': path /api/v1/app/{app_id} has variable 'app_id', but no path parameter of that name");
+
     /** All published specs; the hand-written fixtures are covered by their own tests. */
     static Stream<Path> fixtures() throws IOException {
         return OpenApiFixtures.specs(DIR)
@@ -59,26 +66,37 @@ class OpenApiMassRoundTripTest {
                 + verdict.errors().stream().limit(5).collect(Collectors.joining("\n  ")));
 
         long declared = OpenApiOracle.countOperations(fixture);
+        ImportOptions options = ImportOptions.DEFAULT;
+        String fault = FAULTY.get(name);
+        if (fault != null) {
+            try {
+                OpenApiImporter.fromFile(fixture);
+                throw new AssertionError(name + " now imports without options: remove it from FAULTY");
+            } catch (IllegalArgumentException e) {
+                assertThat(e).hasMessageThat().isEqualTo(fault);
+            }
+            options = ImportOptions.addMissingPathParameters();
+        }
         String gap = KNOWN_GAPS.get(name);
         if (gap == null) {
-            roundTrip(fixture, declared);
+            roundTrip(fixture, declared, options);
             return;
         }
         try {
-            roundTrip(fixture, declared);
+            roundTrip(fixture, declared, options);
         } catch (AssertionError expected) {
             abort("Known gap for " + name + ": " + gap + "\n  " + expected.getMessage());
         }
         throw new AssertionError(name + " now round-trips: remove it from KNOWN_GAPS");
     }
 
-    private static void roundTrip(Path fixture, long declared) {
+    private static void roundTrip(Path fixture, long declared, ImportOptions options) {
         String name = fixture.getFileName().toString();
 
         // ── Step 1: import ────────────────────────────────────────────────
         ApiDefinition first;
         try {
-            first = OpenApiImporter.fromFile(fixture);
+            first = OpenApiImporter.fromFile(fixture, options);
         } catch (Exception e) {
             throw new AssertionError("Import failed for " + name + ": " + e.getMessage(), e);
         }
@@ -112,6 +130,8 @@ class OpenApiMassRoundTripTest {
         }
         assertWithMessage("Operation count must be stable after round-trip for " + name)
                 .that(countOps(second)).isEqualTo(declared);
+        assertWithMessage("Paths must survive the round trip for " + name)
+                .that(routes(second)).isEqualTo(routes(first));
     }
 
     /** Guards against an oracle that silently rejects (or accepts) everything. */
@@ -133,5 +153,19 @@ class OpenApiMassRoundTripTest {
         long top = api.operations().size();
         long grouped = api.groups().stream().mapToLong(g -> g.operations().size()).sum();
         return top + grouped;
+    }
+
+    /** Method and path of every operation, by name. */
+    private static Map<String, String> routes(ApiDefinition def) {
+        Map<String, String> routes = new java.util.TreeMap<>();
+        collectRoutes(def.operations(), def.groups(), routes);
+        return routes;
+    }
+
+    private static void collectRoutes(java.util.List<com.calpano.uniapi.model.core.Operation> ops,
+                                      java.util.List<com.calpano.uniapi.model.core.OperationGroup> groups,
+                                      Map<String, String> into) {
+        ops.forEach(op -> into.put(op.name(), com.calpano.uniapi.model.HttpPaths.methodOf(op) + " " + op.path()));
+        groups.forEach(g -> collectRoutes(g.operations(), g.nested(), into));
     }
 }

@@ -19,6 +19,12 @@ public interface Operation {
     @Nullable AuthScheme auth();
     /** REST HTTP verb. Defaults to POST when absent. GET signals safe/idempotent. */
     @Nullable HttpMethod httpMethod();
+    /**
+     * REST path template such as {@code /orders/{orderId}}, relative to the API's servers. Its
+     * variables are the operation's path parameters. Absent, it is derived from the name; see
+     * {@link com.calpano.uniapi.model.HttpPaths#pathOf}.
+     */
+    @Nullable String path();
     /** REST webhooks. No CLI or MCP equivalent. */
     List<Callback> callbacks();
 

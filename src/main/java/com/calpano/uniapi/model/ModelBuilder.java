@@ -124,6 +124,7 @@ public class ModelBuilder {
         private List<OperationError>      errors      = new ArrayList<>();
         private @Nullable AuthScheme      auth        = null;
         private @Nullable HttpMethod      httpMethod  = null;
+        private @Nullable String          path        = null;
         private List<Callback>            callbacks   = new ArrayList<>();
         private boolean                   deprecated  = false;
 
@@ -134,12 +135,16 @@ public class ModelBuilder {
         public OperationBuilder error(OperationError v)    { errors.add(v);   return this; }
         public OperationBuilder auth(AuthScheme v)         { auth        = v; return this; }
         public OperationBuilder httpMethod(HttpMethod v)   { httpMethod  = v; return this; }
+        /** REST path template such as {@code /orders/{orderId}}; its variables are the path parameters. */
+        public OperationBuilder path(String v)             { path        = v; return this; }
+        /** Method and path together: {@code .http(GET, "/orders/{orderId}")}. */
+        public OperationBuilder http(HttpMethod method, String path) { httpMethod = method; this.path = path; return this; }
         public OperationBuilder callback(Callback v)       { callbacks.add(v); return this; }
         public OperationBuilder deprecated()               { deprecated  = true; return this; }
         public OperationBuilder deprecated(boolean v)      { deprecated  = v; return this; }
         public Operation build() {
             return new OperationImpl(name, description, List.copyOf(params), result,
-                    List.copyOf(errors), auth, httpMethod, List.copyOf(callbacks), deprecated);
+                    List.copyOf(errors), auth, httpMethod, path, List.copyOf(callbacks), deprecated);
         }
     }
 
@@ -197,6 +202,7 @@ public class ModelBuilder {
                     List.copyOf(servers), contact, license);
             checkTypeRefs(def);
             checkFormats(def);
+            HttpPaths.check(def);
             return def;
         }
     }

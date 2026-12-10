@@ -239,6 +239,22 @@ class OpenApiRoundTripTest {
         }
 
         @Test
+        @DisplayName("Paths: every operation keeps its path, and the re-export has exactly the original paths")
+        void originalPaths() {
+            assertThat(findUniOp(uniApi, "getOrder").path()).isEqualTo("/orders/{orderId}");
+            assertThat(reExported.getPaths().keySet()).containsExactlyElementsIn(original.getPaths().keySet()).inOrder();
+            assertThat(findUniOp(uniApi2, "getOrder").path()).isEqualTo("/orders/{orderId}");
+        }
+
+        @Test
+        @DisplayName("Paths: GET and DELETE on /orders/{orderId} share one path item again")
+        void pathSharing() {
+            PathItem item = reExported.getPaths().get("/orders/{orderId}");
+            assertThat(item.getGet().getOperationId()).isEqualTo("getOrder");
+            assertThat(item.getDelete().getOperationId()).isEqualTo("deleteOrder");
+        }
+
+        @Test
         @DisplayName("Content negotiation: every response media type survives, each with its own schema")
         void contentNegotiation() {
             OperationResult listOrders = findUniOp(uniApi, "listOrders").result();
@@ -305,35 +321,6 @@ class OpenApiRoundTripTest {
     @Nested
     @DisplayName("LOST (known fidelity gaps)")
     class Lost {
-
-        @Test
-        @DisplayName("LOST: original path strings — /orders/{orderId} becomes /getOrder/{orderId}")
-        void originalPathsLost() {
-            // The original spec has /orders/{orderId}. After round-trip it becomes /getOrder/{orderId}.
-            assertWithMessage("Original path /orders/{orderId} should NOT survive")
-                    .that(reExported.getPaths().containsKey("/orders/{orderId}")).isFalse();
-            // Instead we get a path derived from the operation name
-            assertThat(reExported.getPaths().keySet().stream()
-                    .anyMatch(p -> p.contains("getOrder"))).isTrue();
-        }
-
-        @Test
-        @DisplayName("LOST: path sharing — GET and DELETE on /orders/{orderId} become separate paths")
-        void pathSharingLost() {
-            // Original: both getOrder and deleteOrder share /orders/{orderId} on the same PathItem.
-            // After round-trip: each gets its own path.
-            String getPath    = reExported.getPaths().entrySet().stream()
-                    .filter(e -> e.getValue().getGet() != null
-                            && "getOrder".equals(e.getValue().getGet().getOperationId()))
-                    .map(Map.Entry::getKey).findFirst().orElse("");
-            String deletePath = reExported.getPaths().entrySet().stream()
-                    .filter(e -> e.getValue().getDelete() != null
-                            && "deleteOrder".equals(e.getValue().getDelete().getOperationId()))
-                    .map(Map.Entry::getKey).findFirst().orElse("");
-
-            assertWithMessage("getOrder and deleteOrder should be on DIFFERENT paths after round-trip")
-                    .that(getPath).isNotEqualTo(deletePath);
-        }
 
         @Test
         @DisplayName("LOST: multiple tags — getOrderReport tags=[orders, reporting], only 'orders' survives")

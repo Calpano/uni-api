@@ -1,0 +1,154 @@
+= Original paths
+:toc:
+
+Status: design, 2026-12-10; decisions taken.
+
+An operation should keep the HTTP path it has in OpenAPI, so that `/orders/{orderId}` survives an import and an export, and so that uni-api can serve and call an API on its own paths.
+Task: `uni-api-original-paths`.
+
+[[today]]
+== What there is today
+
+* `Operation` has a name and an `httpMethod()`, but no path.
+* The importer reads the path of each operation, uses it to make a name when there is no `operationId` (`get /users/{id}` becomes `getUsersById`), and drops it.
+* The exporter derives a path from the name: `/{name}` and a `/{param}` for each path-bound parameter.
+So `/orders/{orderId}` comes back as `/getOrder/{orderId}`, and `GET` and `DELETE` on one path become two paths.
+Pinned by `OpenApiRoundTripTest.Lost#originalPathsLost` and `#pathSharingLost`.
+* The REST server serves every operation as `POST /api/operations/{name}`, with all arguments as one JSON object, whatever their binding.
+Its live OpenAPI document says so.
+* `RemoteRestExecutor` calls an API on its own paths, but it reads them from the spec text again, beside the model.
+It cannot call an API described only by an `ApiDefinition`, one loaded from JSON say.
+
+[[model]]
+== Model
+
+[source,java]
+----
+interface Operation {
+    ...
+    @Nullable HttpMethod httpMethod();
+    @Nullable String path();          // new: "/orders/{orderId}", relative to the API's servers
+}
+----
+
+A path is an OpenAPI path template: it starts with `/`, and each `{name}` is a template variable.
+It is relative to the server URLs, as in OpenAPI, so `https://api.example.com/v2` plus `/orders/{orderId}`.
+It is absolute within the API: a group does not prefix the paths of its operations.
+A group is the shape of the CLI command tree; a path is the shape of the HTTP API, and the two often differ.
+
+The builder:
+
+[source,java]
+----
+operation("getOrder")
+    .http(HttpMethod.GET, "/orders/{orderId}")          // method and path together
+    .param(single("orderId", stringType().build()).binding(ParameterBinding.PATH).build())
+    .build();
+----
+
+`path(String)` alone also exists; a path without a method means `POST`, as the exporter assumes today.
+
+In JSON the path is a `path` field, absent when null, so JSON written before reads unchanged.
+
+[[validation]]
+== Validation
+
+`ApiDefinitionBuilder.build()` checks every operation that has a path:
+
+. The template is well formed: it starts with `/`, braces pair up, and variable names are not empty.
+. Each template variable has a parameter of that name bound to `PATH`, or a positional parameter.
+. Each parameter bound to `PATH` appears in the template.
+. No two operations have the same method on equivalent paths.
+Paths are equivalent when they differ only in variable names: `/orders/{id}` and `/orders/{orderId}`.
+OpenAPI forbids such pairs, and no server could route them.
+
+Operations without a path take part in the last check with the path the exporter derives for them, so that a derived path cannot collide with a declared one.
+
+Published specs break rule 2 now and then, and a schema validator cannot see it.
+Of the 50 test specs, `svix.json` has four operations on `/api/v1/app/{app_id}` that declare no `app_id`.
+The importer does not repair such a spec on its own: the import fails and names the operation and the variable.
+`ImportOptions.addMissingPathParameters()` is the explicit way out: it adds a required string parameter for each template variable that has none.
+Every other violation is an error, flag or not.
+
+[[openapi]]
+== OpenAPI import and export
+
+* The importer sets `path` from the path key, for every operation.
+Path-level parameters are merged into each operation, as now.
+* The exporter writes an operation under its path when it has one, and derives a path only when it has none.
+Operations with the same path share one path item again, which brings `#pathSharingLost` back.
+* Both LOST tests become PRESERVED tests.
+
+[[rest]]
+== REST server
+
+This is the part with a choice in it, see <<decisions>>.
+The recommendation is that the server serves both:
+
+* `POST /api/operations/{name}` stays, for every operation, unchanged.
+It is the uniform entry point: generic clients, the operation list at `GET /api/operations`, and operations without a path use it.
+* Each operation with a path is also served at its method and path, as a native route.
+`GET /orders/42` calls `getOrder` with `orderId = "42"`.
+
+A native route takes each argument from where its binding says:
+
+[cols="1,3",options="header"]
+|===
+| Binding | Source
+
+| `PATH` | the template variable
+| `QUERY` | the query parameter; a list from repeated parameters (`?tag=a&tag=b`), as OpenAPI's default `form` style with `explode` does
+| `HEADER` | the request header
+| `COOKIE_ENV_VAR` | the cookie
+| `BODY` | the request body, the whole of it, parsed by its content type
+|===
+
+Path, query, header and cookie values arrive as strings.
+A new `ArgumentParser` converts them to the declared types (integer, number, boolean, enum, list), and answers 400 for a value that does not convert.
+The CLI does the same through picocli today; the REST server needs its own, and MCP needs none, because its arguments arrive as JSON.
+
+Routing:
+
+* Javalin uses the same `{name}` syntax as OpenAPI, so a template becomes a route as it is.
+* Routes are registered most specific first, so that `/orders/report` wins over `/orders/{orderId}`, whatever the order of the operations.
+* A path under `/api/operations` or equal to `/openapi.json` or `/openapi.yaml` is refused when the server starts, since the server's own routes live there.
+* Content negotiation, errors, 204 and 406 work as on the `POST` route; the code is shared.
+
+The live OpenAPI document lists the native route of each operation that has a path, and the `POST` route of each one that does not.
+It cannot list both for one operation: an `operationId` must be unique in a document.
+The `POST` route stays served for all operations, and stays documented in the README.
+
+[[remote]]
+== RemoteRestExecutor
+
+The executor gets a constructor that takes an `ApiDefinition` and a base URL, and calls each operation at its method and path, with each argument where its binding says.
+The constructors that take spec text import it and call that constructor; the executor's own second reading of the spec goes away.
+An operation without a path is called at `POST /api/operations/{name}`, so that one uni-api server can call another.
+
+[[cli-mcp]]
+== CLI and MCP
+
+No change.
+A path is an HTTP concept; the CLI and MCP know an operation by its name.
+
+[[decisions]]
+== Decisions
+
+Taken 2026-12-10.
+
+. *The REST server serves native routes in addition to `POST /api/operations/{name}`.*
+An API defined from an OpenAPI document can then be served under its own contract, which is the point of keeping the paths.
+. *Paths are absolute*, as in OpenAPI.
+Groups and paths often differ in shape, and an import would have to split paths back into prefixes.
+. *No silent repair of a faulty spec.*
+The import fails; an option the caller sets adds missing path parameters.
+
+[[plan]]
+== Plan
+
+. Model, builder, validation, JSON; import and export; the two LOST tests become PRESERVED.
+. `RemoteRestExecutor` on the model.
+. REST native routes, `ArgumentParser`, the live spec.
+. CHANGELOG, README, migration guide (a new record component of `OperationImpl`), issue closed.
+
+Step 1 alone closes the fidelity gap; steps 2 and 3 make the paths do something.

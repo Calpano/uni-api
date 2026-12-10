@@ -10,6 +10,8 @@ public record OperationImpl(
     String name, @Nullable String description,
     List<Parameter> params, @Nullable OperationResult result,
     List<OperationError> errors, @Nullable AuthScheme auth,
-    @Nullable HttpMethod httpMethod, List<Callback> callbacks,
+    @Nullable HttpMethod httpMethod,
+    @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable String path,
+    List<Callback> callbacks,
     @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean deprecated
 ) implements Operation {}

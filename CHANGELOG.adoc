@@ -16,7 +16,8 @@ link:doc/migrate-1.x-to-2.0.0.adoc[Migrating from 1.x] says what to change.
 An exhaustive `switch` over `ParameterType` needs a case for it.
 * `ApiDefinition` has a new method, `types()`.
 A class that implements `ApiDefinition` itself must implement it; `ApiDefinitionImpl` has a new record component.
-* `ApiDefinition` also has `servers()`, `contact()` and `license()`, and `Operation` has `deprecated()`, each with a new record component.
+* `ApiDefinition` also has `servers()`, `contact()` and `license()`, and `Operation` has `deprecated()` and `path()`, each with a new record component.
+* OpenAPI import fails for a document whose path has a variable without a path parameter, such as `svix.json`; `ImportOptions.addMissingPathParameters()` imports it anyway.
 * `ParameterType` has `description()` and `withDescription(...)`, and every type record a new `description` component.
 * OpenAPI export and the live REST spec write OpenAPI 3.1.1 instead of 3.0.3.
 * `OperationResult.formats()` replaces `contentType()` and `acceptableContentTypes()`; the builder's `contentType(…)` and `acceptableContentType(…)` become `format(…)`.
@@ -45,6 +46,10 @@ REST negotiates with `Accept` (406, `Vary: Accept`); the CLI has `--format` and 
 OpenAPI import and export keep every response media type with its own schema.
 `RemoteRestExecutor` forwards the chosen media type.
 `UniApiCliRunner.forSystem(executor)` sets up a CLI for `main`.
+* Original paths (link:doc/original-paths.adoc[design]): an operation keeps its REST path template, `.http(GET, "/orders/{orderId}")`.
+OpenAPI import and export keep it, so `/orders/{orderId}` no longer comes back as `/getOrder/{orderId}`, and operations on one path share one path item again.
+`build()` checks that a path's variables are exactly the operation's path parameters, and that no two operations have the same method on equivalent paths.
+`HttpPaths` gives an operation's method, path and parameter bindings, derived where not declared.
 * OpenAPI 3.1 export: `OpenApiExporter` and the live REST spec write 3.1.1, which also makes `mutualTLS` security schemes valid and keeps a license's SPDX `identifier`.
 * `McpStreamableServer` and `McpSseServer` have `start(host, port)`, to bind `127.0.0.1` only.
 * Apache License 2.0, copyright IT-Beratung Dr. Max Völkel: `LICENSE`, `NOTICE`, and the license in the pom.
