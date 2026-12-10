@@ -203,7 +203,7 @@ operation("orders")
 
 REST negotiates them with `Accept` (406 when none fits); the CLI offers `--format json|csv|pdf|text`
 and `--json`, and without them shows a table on a terminal and tab-separated lines in a pipe, as
-`gh` does; MCP tools get a `format` argument. See link:doc/content-negotiation.adoc[content negotiation].
+`gh` does; MCP tools get a `format` argument. See link:doc/features/content-negotiation.adoc[content negotiation].
 
 OpenAPI export and the live spec at `/openapi.json` are OpenAPI 3.1.1. Import reads Swagger 2.0
 and OpenAPI 3.0, 3.1 and 3.2.

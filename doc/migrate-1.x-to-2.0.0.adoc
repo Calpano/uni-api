@@ -118,7 +118,7 @@ String mediaType = op.result().defaultFormat().mediaType();   // was op.result()
 
 `BlobType.contentType()` and its builder method are unchanged: they describe a binary parameter, not a result.
 
-See link:content-negotiation.adoc[content negotiation] for the whole design.
+See link:features/content-negotiation.adoc[content negotiation] for the whole design.
 
 [[records]]
 === New record components and interface methods

@@ -7,7 +7,7 @@ import java.util.List;
 /**
  * Describes what a successful {@link Operation} returns: a {@link ParameterType}, the formats it can
  * be returned in, and a streaming flag that switches REST to SSE/chunked and CLI to NDJSON stdout.
- * See {@code doc/content-negotiation.adoc}.
+ * See {@code doc/features/content-negotiation.adoc}.
  */
 public interface OperationResult {
     ParameterType type();

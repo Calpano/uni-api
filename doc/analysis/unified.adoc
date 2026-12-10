@@ -247,7 +247,7 @@ Describes what a successful operation returns.
 | Field | Description
 
 | `type` | The value type returned (see <<type-system>>).
-| `formats` | The formats the result can be returned in, the default first: rendered by uni-api (JSON, YAML, NDJSON, CSV, TSV, text) or produced by the operation (PDF, images, Markdown, …). See link:content-negotiation.adoc[content negotiation].
+| `formats` | The formats the result can be returned in, the default first: rendered by uni-api (JSON, YAML, NDJSON, CSV, TSV, text) or produced by the operation (PDF, images, Markdown, …). See link:../features/content-negotiation.adoc[content negotiation].
 | `streaming` | `true` if the result is a stream of values rather than a single value.
 |===
 

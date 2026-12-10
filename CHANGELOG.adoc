@@ -42,13 +42,13 @@ OpenAPI import and export keep them; the live REST spec shows them, after its ow
 * Schema descriptions: every type can have a description (`description(...)` on the type builders, `withDescription(...)` on any type, `ApiDefinition.descriptionOf(type)`).
 OpenAPI import and export keep them, also next to a `$ref`; MCP tool schemas and CLI help show a parameter's description, else its type's.
 MCP tool schemas now include parameter descriptions at all.
-* Content negotiation (link:doc/content-negotiation.adoc[design]): a result lists its formats, the default first.
+* Content negotiation (link:doc/features/content-negotiation.adoc[design]): a result lists its formats, the default first.
 uni-api renders JSON, YAML, NDJSON, CSV, TSV and a text view from the value; the operation writes others, such as PDF or PNG, and learns the chosen one through `IExecutor.execute(op, args, format)`.
 REST negotiates with `Accept` (406, `Vary: Accept`); the CLI has `--format` and `--json`, and by default a table on a terminal and tab-separated lines in a pipe, as `gh` does; MCP tools get a `format` argument, with images as `image` and other binaries as `resource` content.
 OpenAPI import and export keep every response media type with its own schema.
 `RemoteRestExecutor` forwards the chosen media type.
 `UniApiCliRunner.forSystem(executor)` sets up a CLI for `main`.
-* Original paths (link:doc/original-paths.adoc[design]): an operation keeps its REST path template, `.http(GET, "/orders/{orderId}")`.
+* Original paths (link:doc/features/original-paths.adoc[design]): an operation keeps its REST path template, `.http(GET, "/orders/{orderId}")`.
 OpenAPI import and export keep it, so `/orders/{orderId}` no longer comes back as `/getOrder/{orderId}`, and operations on one path share one path item again.
 `build()` checks that a path's variables are exactly the operation's path parameters, and that no two operations have the same method on equivalent paths.
 `HttpPaths` gives an operation's method, path and parameter bindings, derived where not declared.

@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 
 /**
  * Where an operation lives over HTTP: its method, its path template, and where each parameter goes.
- * An operation without a declared path gets one derived from its name; see doc/original-paths.adoc.
+ * An operation without a declared path gets one derived from its name; see doc/features/original-paths.adoc.
  */
 public final class HttpPaths {
 

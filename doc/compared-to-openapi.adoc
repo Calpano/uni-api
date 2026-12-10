@@ -305,7 +305,7 @@ the model, not inferred from a status-code map.
 [horizontal]
 `streaming()`:: Boolean — tells the REST adapter to use chunked transfer or SSE instead
 of a single response body
-`formats()`:: The media types the result comes in, the default first; one `content` entry each in OpenAPI. See link:content-negotiation.adoc[content negotiation].
+`formats()`:: The media types the result comes in, the default first; one `content` entry each in OpenAPI. See link:features/content-negotiation.adoc[content negotiation].
 
 *Why the difference:* OpenAPI is optimised for the rich expressiveness of HTTP status
 codes. uni-api needs to project the same success/failure outcome onto CLI exit codes and

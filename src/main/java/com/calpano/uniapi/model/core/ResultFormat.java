@@ -7,7 +7,7 @@ import org.jspecify.annotations.Nullable;
  * One format an {@link OperationResult} can be returned in: a media type, the name a CLI flag or an
  * MCP argument uses for it, and who writes it. Built-in ones are in {@link com.calpano.uniapi.model.Formats}.
  *
- * @see <a href="../../../../../../doc/content-negotiation.adoc">doc/content-negotiation.adoc</a>
+ * @see <a href="https://github.com/Calpano/uni-api/blob/main/doc/features/content-negotiation.adoc">Content negotiation</a>
  */
 public interface ResultFormat {
 
