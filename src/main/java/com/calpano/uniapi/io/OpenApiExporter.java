@@ -39,6 +39,8 @@ import java.util.*;
  *   <li>{@link PositionalParam} → path parameter</li>
  *   <li>{@link OperationResult} → {@code 200} response with content</li>
  *   <li>{@link OperationError} → response entry keyed by HTTP status</li>
+ *   <li>{@link OperationGroup}s, nested ones included → tags; a nested group's tag names its parent
+ *       in {@code x-uniapi-parent}</li>
  *   <li>{@link AuthScheme} subtypes → {@code components.securitySchemes} + global {@code security}</li>
  *   <li>{@link EnvVarAuth} → {@code x-env-var} extension (no native OpenAPI equivalent)</li>
  * </ul>
@@ -75,6 +77,8 @@ public class OpenApiExporter {
     // ── Converter (handles name clashes with swagger-core via FQN) ────────────
 
     static final String SCHEMA_REF_PREFIX = "#/components/schemas/";
+    /** Tag extension naming the parent tag of a nested group's tag (OpenAPI 3.2 has {@code parent} for this). */
+    public static final String PARENT_TAG_EXTENSION = "x-uniapi-parent";
 
     private static final class Converter {
         private final ApiDefinition api;
@@ -84,6 +88,7 @@ public class OpenApiExporter {
         /** Identity map: UniAPI auth instance → registered security scheme ID. */
         private final Map<AuthScheme, String> schemeIds = new IdentityHashMap<>();
         private final Map<String, Integer>    usedIds   = new LinkedHashMap<>();
+        private final Set<String>             usedTags  = new HashSet<>();
 
         Converter(ApiDefinition api) { this.api = api; }
 
@@ -99,11 +104,8 @@ public class OpenApiExporter {
                 if (id != null) openApi.addSecurityItem(new SecurityRequirement().addList(id));
             });
 
-            // Groups → tags + operations
-            api.groups().forEach(group -> {
-                openApi.addTagsItem(new Tag().name(group.name()).description(group.description()));
-                group.operations().forEach(op -> addOperation(op, group.name()));
-            });
+            // Groups, nested ones included → tags + operations
+            api.groups().forEach(group -> addGroup(group, null));
 
             // Ungrouped operations
             api.operations().forEach(op -> addOperation(op, null));
@@ -116,6 +118,28 @@ public class OpenApiExporter {
             if (hasSchemes || hasSchemas) openApi.components(components);
             openApi.paths(paths);
             return openApi;
+        }
+
+        // ── Group → tag ───────────────────────────────────────────────────────
+
+        /**
+         * One tag per group, nested groups included. A nested group's tag names its parent's tag in
+         * {@link #PARENT_TAG_EXTENSION}, like the {@code parent} field of an OpenAPI 3.2 tag; its name is
+         * qualified as {@code parent/name} only when the plain name is taken.
+         */
+        private void addGroup(OperationGroup group, @Nullable String parentTag) {
+            String tag = group.name();
+            if (usedTags.contains(tag) && parentTag != null) tag = parentTag + "/" + group.name();
+            for (int i = 2; usedTags.contains(tag); i++) tag = group.name() + "-" + i;
+            usedTags.add(tag);
+
+            Tag oasTag = new Tag().name(tag).description(group.description());
+            if (parentTag != null) oasTag.addExtension(PARENT_TAG_EXTENSION, parentTag);
+            openApi.addTagsItem(oasTag);
+
+            String finalTag = tag;
+            group.operations().forEach(op -> addOperation(op, finalTag));
+            group.nested().forEach(nested -> addGroup(nested, finalTag));
         }
 
         // ── Operation → path entry ────────────────────────────────────────────

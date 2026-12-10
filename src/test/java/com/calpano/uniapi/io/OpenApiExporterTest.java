@@ -1,5 +1,9 @@
 package com.calpano.uniapi.io;
 
+import java.util.Set;
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.HashSet;
 import com.calpano.uniapi.model.AuthBuilder;
 import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.ParamBuilder;
@@ -165,5 +169,63 @@ class OpenApiExporterTest {
         long roundTripOps = reimported.groups().stream().mapToLong(g -> g.operations().size()).sum()
                 + reimported.operations().size();
         assertThat(roundTripOps).isEqualTo(originalOps);
+    }
+
+    // ── Nested groups ─────────────────────────────────────────────────────────
+
+    static ApiDefinition nestedGroups() {
+        return ModelBuilder.api("nested", "1")
+                .group(ModelBuilder.group("artifacts").description("Build artifacts")
+                        .operation(ModelBuilder.operation("listArtifacts").build())
+                        .nested(ModelBuilder.group("docker").description("Images")
+                                .operation(ModelBuilder.operation("pushImage").build())
+                                .nested(ModelBuilder.group("tags")
+                                        .operation(ModelBuilder.operation("listImageTags").build())
+                                        .build())
+                                .build())
+                        .build())
+                .group(ModelBuilder.group("docker")   // clashes with artifacts → docker
+                        .operation(ModelBuilder.operation("dockerInfo").build())
+                        .build())
+                .build();
+    }
+
+    @Test
+    void nestedGroupsAreExported() {
+        OpenAPI oas = OpenApiExporter.toOpenApi(nestedGroups());
+        Set<String> ops = new HashSet<>();
+        oas.getPaths().values().forEach(item -> item.readOperations().forEach(o -> ops.add(o.getOperationId())));
+        assertThat(ops).containsExactly("listArtifacts", "pushImage", "listImageTags", "dockerInfo");
+
+        Map<String, Object> parents = new LinkedHashMap<>();
+        oas.getTags().forEach(t -> parents.put(t.getName(),
+                t.getExtensions() == null ? null : t.getExtensions().get(OpenApiExporter.PARENT_TAG_EXTENSION)));
+        assertThat(parents).containsExactly(
+                "artifacts", null,
+                "docker", "artifacts",
+                "tags", "docker",
+                "docker-2", null).inOrder();
+    }
+
+    @Test
+    void nestedGroupsRoundTrip() {
+        ApiDefinition original = nestedGroups();
+        ApiDefinition back = OpenApiImporter.fromString(OpenApiExporter.toYaml(original));
+
+        assertThat(back.groups()).hasSize(2);
+        OperationGroup artifacts = back.groups().get(0);
+        assertThat(artifacts.name()).isEqualTo("artifacts");
+        assertThat(artifacts.description()).isEqualTo("Build artifacts");
+        assertThat(artifacts.operations().get(0).name()).isEqualTo("listArtifacts");
+        OperationGroup docker = artifacts.nested().get(0);
+        assertThat(docker.name()).isEqualTo("docker");
+        assertThat(docker.description()).isEqualTo("Images");
+        assertThat(docker.operations().get(0).name()).isEqualTo("pushImage");
+        assertThat(docker.nested().get(0).name()).isEqualTo("tags");
+        assertThat(docker.nested().get(0).operations().get(0).name()).isEqualTo("listImageTags");
+
+        // the clashing top-level group comes back under its qualified tag name
+        assertThat(back.groups().get(1).name()).isEqualTo("docker-2");
+        assertThat(back.groups().get(1).operations().get(0).name()).isEqualTo("dockerInfo");
     }
 }

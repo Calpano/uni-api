@@ -15,6 +15,7 @@ import io.swagger.v3.oas.models.media.Schema;
 import io.swagger.v3.oas.models.parameters.RequestBody;
 import io.swagger.v3.oas.models.responses.ApiResponse;
 import io.swagger.v3.oas.models.security.SecurityScheme;
+import io.swagger.v3.oas.models.tags.Tag;
 import io.swagger.v3.parser.OpenAPIV3Parser;
 import io.swagger.v3.parser.core.models.ParseOptions;
 import io.swagger.v3.parser.core.models.SwaggerParseResult;
@@ -35,7 +36,8 @@ import java.util.regex.Pattern;
  * Mapping summary:
  * <ul>
  *   <li>{@code info.title / version / description} → {@link ApiDefinition}</li>
- *   <li>Each {@code path + method} → {@link Operation}; grouped by first tag → {@link OperationGroup}</li>
+ *   <li>Each {@code path + method} → {@link Operation}; grouped by first tag → {@link OperationGroup};
+ *       a tag with {@code x-uniapi-parent} → a nested group</li>
  *   <li>Path/query/header/cookie parameters → {@link SingleParam} with matching {@link ParameterBinding}</li>
  *   <li>Request body → {@code body} {@link SingleParam} with {@link ParameterBinding#BODY}</li>
  *   <li>2xx response → {@link OperationResult}; 4xx/5xx → {@link OperationError} with {@link ErrorCategory}</li>
@@ -156,9 +158,76 @@ public class OpenApiImporter {
         if (ctx.components.getSchemas() != null)
             ctx.components.getSchemas().keySet().forEach(ctx::register);
 
-        groups.values().forEach(g -> api.group(g.build()));
+        buildGroupTree(openAPI.getTags(), groups).forEach(api::group);
         ungrouped.forEach(api::operation);
         return api.build();
+    }
+
+    /**
+     * Turns the tag → operations map into groups. A tag whose {@code x-uniapi-parent} names another
+     * tag becomes a nested group of that tag's group, as written by {@link OpenApiExporter}; tag
+     * descriptions become group descriptions. Returns the top-level groups, in tag order.
+     */
+    private static List<OperationGroup> buildGroupTree(
+            @Nullable List<Tag> tags, Map<String, ModelBuilder.OperationGroupBuilder> byTag) {
+        Map<String, String> parentOf = new LinkedHashMap<>();
+        Map<String, String> description = new HashMap<>();
+        List<String> order = new ArrayList<>();
+        if (tags != null) {
+            for (Tag tag : tags) {
+                if (tag.getName() == null) continue;
+                order.add(tag.getName());
+                if (tag.getDescription() != null) description.put(tag.getName(), tag.getDescription());
+                Object parent = tag.getExtensions() != null
+                        ? tag.getExtensions().get(OpenApiExporter.PARENT_TAG_EXTENSION) : null;
+                if (parent instanceof String p && !p.equals(tag.getName())) parentOf.put(tag.getName(), p);
+            }
+        }
+        byTag.keySet().stream().filter(t -> !order.contains(t)).forEach(order::add);
+
+        // Keep only parents that exist and do not lead back into a cycle
+        Set<String> known = new HashSet<>(order);
+        parentOf.keySet().removeIf(t -> !known.contains(parentOf.get(t)) || leadsToCycle(t, parentOf));
+
+        // A tag is a group if it has operations or a descendant that has
+        Set<String> used = new HashSet<>();
+        for (String t : byTag.keySet())
+            for (String a = t; a != null && used.add(a); a = parentOf.get(a)) { }
+
+        Map<String, List<String>> children = new LinkedHashMap<>();
+        for (String t : order)
+            if (used.contains(t) && parentOf.containsKey(t))
+                children.computeIfAbsent(parentOf.get(t), k -> new ArrayList<>()).add(t);
+
+        List<OperationGroup> roots = new ArrayList<>();
+        for (String t : order)
+            if (used.contains(t) && !parentOf.containsKey(t))
+                roots.add(buildGroup(t, byTag, children, parentOf, description));
+        return roots;
+    }
+
+    private static boolean leadsToCycle(String tag, Map<String, String> parentOf) {
+        Set<String> seen = new HashSet<>();
+        for (String t = tag; t != null; t = parentOf.get(t)) if (!seen.add(t)) return true;
+        return false;
+    }
+
+    private static OperationGroup buildGroup(String tag, Map<String, ModelBuilder.OperationGroupBuilder> byTag,
+                                             Map<String, List<String>> children, Map<String, String> parentOf,
+                                             Map<String, String> description) {
+        String parent = parentOf.get(tag);
+        // the exporter qualifies a clashing nested name as parent/name
+        String name = parent != null && tag.startsWith(parent + "/") ? tag.substring(parent.length() + 1) : tag;
+        ModelBuilder.OperationGroupBuilder b = byTag.get(tag);
+        if (b == null || !name.equals(tag)) {
+            ModelBuilder.OperationGroupBuilder renamed = ModelBuilder.group(name);
+            if (b != null) b.build().operations().forEach(renamed::operation);
+            b = renamed;
+        }
+        if (description.containsKey(tag)) b.description(description.get(tag));
+        for (String child : children.getOrDefault(tag, List.of()))
+            b.nested(buildGroup(child, byTag, children, parentOf, description));
+        return b.build();
     }
 
     /**
