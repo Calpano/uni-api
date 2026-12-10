@@ -43,7 +43,8 @@ public class MyExecutor implements IExecutor {
 
 // Start all three adapters:
 new UniApiRestServer(new MyExecutor()).start(8080);
-new UniApiCliRunner(new MyExecutor(), new PrintWriter(System.out, true), ...).run(args);
+new UniApiCliRunner(new MyExecutor(),
+        new PrintWriter(System.out, true), new PrintWriter(System.err, true)).run(args);
 new McpStreamableServer(new MyExecutor()).start(8081);
 ----
 
@@ -55,12 +56,12 @@ errors per operation, and blob/secret/stream types.
 
 See the access-method guides for live curl / CLI examples:
 
-* link:doc/rest.adoc[REST] — `POST /api/operations/{name}` via Javalin;
+* link:doc/demo/rest.adoc[REST] — `POST /api/operations/{name}` via Javalin;
   `GET /openapi.json` and `GET /openapi.yaml` auto-generated from the live definition
-* link:doc/cli.adoc[CLI] — picocli sub-commands, flags, lists, positionals
-* link:doc/mcp-stdio.adoc[MCP stdio] — line-delimited JSON-RPC over stdin/stdout
-* link:doc/mcp-sse.adoc[MCP SSE] — legacy SSE transport (GET stream + POST messages)
-* link:doc/mcp-http.adoc[MCP Streamable HTTP] — single `POST /mcp` endpoint (MCP 2025)
+* link:doc/demo/cli.adoc[CLI] — picocli sub-commands, flags, lists, positionals
+* link:doc/demo/mcp-stdio.adoc[MCP stdio] — line-delimited JSON-RPC over stdin/stdout
+* link:doc/demo/mcp-sse.adoc[MCP SSE] — legacy SSE transport (GET stream + POST messages)
+* link:doc/demo/mcp-http.adoc[MCP Streamable HTTP] — single `POST /mcp` endpoint (MCP 2025)
 
 == OpenAPI spec — always in sync
 
@@ -96,7 +97,7 @@ Requires Java 21 and Maven.
 
 [source,bash]
 ----
-mvn test       # 176 tests across all adapters and transports
+mvn test       # tests across all adapters and transports
 mvn package
 ----
 
@@ -117,9 +118,16 @@ sealed interface ExecutionOutcome permits ExecutionOutcome.Success, ExecutionOut
 
 == ModelBuilder DSL (highlights)
 
+The DSL is split across three classes: `ModelBuilder` (API, operations, groups, results, errors),
+`ParamBuilder` (parameters and types) and `AuthBuilder` (auth schemes).
+
 [source,java]
 ----
-ModelBuilder.api("name", "1.0")
+import static com.calpano.uniapi.model.AuthBuilder.*;
+import static com.calpano.uniapi.model.ModelBuilder.*;
+import static com.calpano.uniapi.model.ParamBuilder.*;
+
+api("name", "1.0")
     .description("...")
     .auth(bearerAuth().issuer("example.com").build())    // default auth
     .operation(operation("greet")
@@ -127,10 +135,10 @@ ModelBuilder.api("name", "1.0")
             .shortAlias("n").build())
         .param(flag("verbose").shortAlias("v").build())
         .param(list("tags", stringType().build()).minSize(0).maxSize(10).build())
-        .param(positional(0, integerType()).name("count").build())
+        .param(positional(0, integerType().build()).name("count").build())
         .result(result(stringType().build()).contentType("text/plain").build())
         .error(error("NOT_FOUND", "Resource not found").httpStatus(404).exitCode(1).build())
-        .auth(apiKey().headerName("X-Api-Key").build())  // per-operation override
+        .auth(apiKey("X-Api-Key").build())               // per-operation override
         .build())
     .group(group("admin")
         .operation(operation("shutdown").build())
@@ -138,10 +146,10 @@ ModelBuilder.api("name", "1.0")
     .build();
 ----
 
-Full type reference: `stringType`, `secretType`, `numberType`, `integerType`,
+Full type reference (`ParamBuilder`): `stringType`, `secretType`, `numberType`, `integerType`,
 `booleanType`, `arrayType`, `objectType`, `blobType`, `streamIn`, `streamOut`.
 
-Auth schemes: `bearerAuth`, `apiKey`, `oauth`, `envVarAuth`, `mtls`.
+Auth schemes (`AuthBuilder`): `bearerAuth`, `apiKey`, `oauthAuth` + `oauthFlow`, `envVarAuth`, `mtls`.
 
 == License
 
