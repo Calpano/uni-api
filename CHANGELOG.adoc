@@ -1,0 +1,57 @@
+= Changelog
+:toc:
+
+All notable changes to uni-api.
+Versions follow https://semver.org[Semantic Versioning].
+
+[[v2.0.0]]
+== 2.0.0 (2026-12-10)
+
+=== Breaking changes
+
+* `ModelBuilder2` is now `ModelBuilder`.
+* `ParameterType` has a new subtype, `TypeRef`.
+An exhaustive `switch` over `ParameterType` needs a case for it.
+* `ApiDefinition` has a new method, `types()`.
+A class that implements `ApiDefinition` itself must implement it; `ApiDefinitionImpl` has a new record component.
+
+=== Added
+
+* Named types: register a type once with `ApiDefinitionBuilder.type(name, type)` and refer to it with `ParamBuilder.typeRef(name)`, including from inside itself.
+`ApiDefinition.resolve(type)` follows a reference to the named type.
+They map to `components/schemas` and `$ref` in OpenAPI, and to `@type: "ref"` in JSON.
+* OpenAPI 3.2 import.
+Until swagger-parser supports 3.2, a 3.2 document is parsed as 3.1; features new in 3.2 (`QUERY`, `additionalOperations`, `itemSchema`) are not imported yet.
+* Nested groups in OpenAPI: each group becomes a tag, and a nested group's tag names its parent in `x-uniapi-parent`.
+The importer rebuilds the group tree from these tags.
+* Tag descriptions are imported as group descriptions.
+* Apache License 2.0, copyright IT-Beratung Dr. Max Völkel: `LICENSE`, `NOTICE`, and the license in the pom.
+
+=== Fixed
+
+* Re-exporting an imported spec no longer inlines every `$ref`.
+`argo-cd.json` (375 KB) used to re-export as 15 MB, too large to import again; it now re-exports smaller than it came in.
+* The exporter dropped every operation in a nested group.
+* The importer crashed on an `enum` that contains `null`, as OpenAPI 3.1 allows.
+* The importer now reads OpenAPI 3.1 `type` arrays such as `[string, "null"]`, and treats a schema with `properties` but no `type` as an object.
+* `allOf` is merged into one object type; `allOf: [$ref]`, used to put a description next to a reference, stays a reference.
+* README: the examples compile and the guide links work.
+
+=== Changed
+
+* swagger-parser 2.1.49, Jackson 2.22.3, commons-lang3 3.21.0.
+* Tests: 50 published OpenAPI specs, fetched from their publishers at pinned commits, replace the APIs.guru copies.
+A `.meta.ddot` file next to each records its source, license, copyright holder and SHA-256.
+The official OpenAPI JSON Schemas decide which of them must round-trip (test dependency: networknt json-schema-validator).
+
+[[v1.1.0]]
+== 1.1.0 (2026-09-21)
+
+The first release.
+
+* Describe an API once as an `ApiDefinition`, implement `IExecutor`, and serve it as a REST server (with a live OpenAPI spec), a CLI and an MCP server (stdio, SSE, Streamable HTTP).
+* OpenAPI import and export.
+* `UniApiRestServer` can bind one interface, and the embedder can add routes of its own.
+* CLI: a repeated list option accumulates its values; a result that already ends with a newline gets no second one.
+* `ParamBuilder` and `AuthBuilder` keep their maps in a deterministic order.
+* Dependencies brought to their current Maven Central releases.
