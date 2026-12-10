@@ -1,6 +1,6 @@
 package com.calpano.uniapi.executor;
 
-import com.calpano.uniapi.model.ModelBuilder2;
+import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.ParamBuilder;
 import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
@@ -25,19 +25,19 @@ public class HelloWorldExecutor implements IExecutor {
     private final Operation     greetOperation;
 
     public HelloWorldExecutor() {
-        greetOperation = ModelBuilder2.operation(OP_GREET)
+        greetOperation = ModelBuilder.operation(OP_GREET)
                 .description("Returns a personalised greeting")
                 .param(ParamBuilder.single(PARAM_NAME, ParamBuilder.stringType().build())
                         .description("Name to greet (defaults to \"World\")")
                         .build())
-                .result(ModelBuilder2.result(ParamBuilder.stringType().build())
+                .result(ModelBuilder.result(ParamBuilder.stringType().build())
                         .contentType("text/plain")
                         .build())
-                .error(ModelBuilder2.error(ERR_UNKNOWN_OP, "No such operation")
+                .error(ModelBuilder.error(ERR_UNKNOWN_OP, "No such operation")
                         .exitCode(1).build())
                 .build();
 
-        definition = ModelBuilder2.api("hello-world", "1.0")
+        definition = ModelBuilder.api("hello-world", "1.0")
                 .description("Hello World demo API")
                 .operation(greetOperation)
                 .build();
@@ -69,7 +69,7 @@ public class HelloWorldExecutor implements IExecutor {
     }
 
     private ExecutionOutcome failure(String message) {
-        OperationError error = ModelBuilder2.error(ERR_UNKNOWN_OP, message)
+        OperationError error = ModelBuilder.error(ERR_UNKNOWN_OP, message)
                 .exitCode(1).build();
         return new ExecutionOutcome.Failure(error);
     }

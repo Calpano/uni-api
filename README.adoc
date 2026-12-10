@@ -1,6 +1,6 @@
 = uni-api
 
-Describe an API once — as a `UniApiDefinition` — and expose it simultaneously as
+Describe an API once — as a `ApiDefinition` — and expose it simultaneously as
 a *REST server*, a *CLI tool*, and an *MCP server*, all backed by a single `IExecutor`.
 
 [source]
@@ -8,7 +8,7 @@ a *REST server*, a *CLI tool*, and an *MCP server*, all backed by a single `IExe
   Your code
      │
      ▼
-  IExecutor ──► UniApiDefinition   (operations, params, types, auth, errors)
+  IExecutor ──► ApiDefinition   (operations, params, types, auth, errors)
      │
      ├──► REST adapter      POST /api/operations/{name}
      │                       GET  /openapi.json  ◄─ spec auto-generated
@@ -25,14 +25,14 @@ Every transport is generated automatically from the definition it returns.
 [source,java]
 ----
 public class MyExecutor implements IExecutor {
-    private final UniApiDefinition def = ModelBuilder.api("my-tool", "1.0")
+    private final ApiDefinition def = ModelBuilder.api("my-tool", "1.0")
             .operation(ModelBuilder.operation("greet")
-                    .param(ModelBuilder.single("name", ModelBuilder.stringType().build()).build())
-                    .result(ModelBuilder.result(ModelBuilder.stringType().build()).build())
+                    .param(ParamBuilder.single("name", ParamBuilder.stringType().build()).build())
+                    .result(ModelBuilder.result(ParamBuilder.stringType().build()).build())
                     .build())
             .build();
 
-    @Override public UniApiDefinition definition() { return def; }
+    @Override public ApiDefinition definition() { return def; }
 
     @Override
     public ExecutionOutcome execute(Operation op, Map<String, Object> args) {
@@ -72,7 +72,7 @@ curl http://localhost:8080/openapi.yaml
 curl http://localhost:8080/openapi.json
 ----
 
-The spec is generated directly from the `UniApiDefinition` at request time — no
+The spec is generated directly from the `ApiDefinition` at request time — no
 annotation processors, no code generation, no separate spec file to keep in sync.
 Every operation, parameter, type, and error response reflects exactly what the
 executor declared.
@@ -105,7 +105,7 @@ mvn package
 [source,java]
 ----
 public interface IExecutor {
-    UniApiDefinition definition();
+    ApiDefinition definition();
     ExecutionOutcome execute(Operation operation, Map<String, Object> args);
 }
 

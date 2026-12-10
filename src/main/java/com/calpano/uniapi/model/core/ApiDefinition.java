@@ -6,7 +6,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * Top-level container for the entire API: holds {@link Operation}s, {@link OperationGroup}s, default
  * {@link com.calpano.uniapi.model.auth.AuthScheme}s, MCP {@link Resource}s, and MCP {@link Prompt}s.
- * Built via {@link com.calpano.uniapi.model.ModelBuilder2#api(String, String)}.
+ * Built via {@link com.calpano.uniapi.model.ModelBuilder#api(String, String)}.
  */
 public interface ApiDefinition {
     String name();

@@ -12,7 +12,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static com.calpano.uniapi.model.AuthBuilder.*;
-import static com.calpano.uniapi.model.ModelBuilder2.*;
+import static com.calpano.uniapi.model.ModelBuilder.*;
 import static com.calpano.uniapi.model.ParamBuilder.*;
 import static com.google.common.truth.Truth.assertThat;
 

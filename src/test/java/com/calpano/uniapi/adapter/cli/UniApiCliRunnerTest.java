@@ -4,7 +4,7 @@ import com.calpano.uniapi.demo.KitchenSinkExecutor;
 import com.calpano.uniapi.executor.ExecutionOutcome;
 import com.calpano.uniapi.executor.HelloWorldExecutor;
 import com.calpano.uniapi.executor.IExecutor;
-import com.calpano.uniapi.model.ModelBuilder2;
+import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.ParamBuilder;
 import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
@@ -85,9 +85,9 @@ class UniApiCliRunnerTest {
 
         @Override
         public ApiDefinition definition() {
-            return ModelBuilder2.api("echo", "1.0")
-                    .operation(ModelBuilder2.operation("say")
-                            .result(ModelBuilder2.result(ParamBuilder.stringType().build()).build())
+            return ModelBuilder.api("echo", "1.0")
+                    .operation(ModelBuilder.operation("say")
+                            .result(ModelBuilder.result(ParamBuilder.stringType().build()).build())
                             .build())
                     .build();
         }
@@ -135,11 +135,11 @@ class UniApiCliRunnerTest {
     /** Captures the argument map an operation is called with, so the tests can assert on it directly. */
     private static final class CapturingExecutor implements IExecutor {
 
-        private final ApiDefinition definition = ModelBuilder2.api("capture", "1.0")
-                .operation(ModelBuilder2.operation("collect")
+        private final ApiDefinition definition = ModelBuilder.api("capture", "1.0")
+                .operation(ModelBuilder.operation("collect")
                         .param(ParamBuilder.list("tag", ParamBuilder.stringType().build())
                                 .shortAlias("t").build())
-                        .result(ModelBuilder2.result(ParamBuilder.stringType().build()).build())
+                        .result(ModelBuilder.result(ParamBuilder.stringType().build()).build())
                         .build())
                 .build();
 

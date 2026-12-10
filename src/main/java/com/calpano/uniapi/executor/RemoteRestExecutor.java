@@ -1,7 +1,7 @@
 package com.calpano.uniapi.executor;
 
 import com.calpano.uniapi.io.OpenApiImporter;
-import com.calpano.uniapi.model.ModelBuilder2;
+import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -201,7 +201,7 @@ public class RemoteRestExecutor implements IExecutor {
     }
 
     private static ExecutionOutcome fail(String code, String message, Integer httpStatus) {
-        var b = ModelBuilder2.error(code, message != null ? message : "").exitCode(1);
+        var b = ModelBuilder.error(code, message != null ? message : "").exitCode(1);
         if (httpStatus != null) b.httpStatus(httpStatus);
         return new ExecutionOutcome.Failure(b.build());
     }

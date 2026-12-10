@@ -1,6 +1,6 @@
 package com.calpano.uniapi.executor;
 
-import com.calpano.uniapi.model.ModelBuilder2;
+import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.ParamBuilder;
 import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
@@ -64,8 +64,8 @@ class HelloWorldExecutorTest {
 
     @Test void unknownOperation_returnsFailure() {
         // Build a fake operation not declared in the definition
-        Operation unknown = ModelBuilder2.operation("nonexistent").result(
-                ModelBuilder2.result(
+        Operation unknown = ModelBuilder.operation("nonexistent").result(
+                ModelBuilder.result(
                         ParamBuilder.stringType().build()).build()).build();
 
         ExecutionOutcome result = executor.execute(unknown, Map.of());

@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import static com.google.common.truth.Truth.assertThat;
-import static com.calpano.uniapi.model.ModelBuilder2.*;
+import static com.calpano.uniapi.model.ModelBuilder.*;
 import static com.calpano.uniapi.model.ParamBuilder.*;
 import static com.calpano.uniapi.model.AuthBuilder.*;
 

@@ -4,7 +4,7 @@ import com.calpano.uniapi.model.core.*;
 import com.calpano.uniapi.model.param.Parameter;
 import org.jspecify.annotations.Nullable;
 import java.util.List;
-/** Immutable record implementation of {@link com.calpano.uniapi.model.core.Operation}; the single source of truth for one callable unit across REST, CLI, and MCP. Constructed via {@link com.calpano.uniapi.model.ModelBuilder2#operation(String)}. */
+/** Immutable record implementation of {@link com.calpano.uniapi.model.core.Operation}; the single source of truth for one callable unit across REST, CLI, and MCP. Constructed via {@link com.calpano.uniapi.model.ModelBuilder#operation(String)}. */
 public record OperationImpl(
     String name, @Nullable String description,
     List<Parameter> params, @Nullable OperationResult result,

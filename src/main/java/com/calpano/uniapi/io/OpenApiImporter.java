@@ -1,7 +1,7 @@
 package com.calpano.uniapi.io;
 
 import com.calpano.uniapi.model.AuthBuilder;
-import com.calpano.uniapi.model.ModelBuilder2;
+import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.ParamBuilder;
 import com.calpano.uniapi.model.auth.*;
 import com.calpano.uniapi.model.core.*;
@@ -66,7 +66,7 @@ public class OpenApiImporter {
         String name    = openAPI.getInfo() != null ? nvl(openAPI.getInfo().getTitle(),   "unnamed") : "unnamed";
         String version = openAPI.getInfo() != null ? nvl(openAPI.getInfo().getVersion(), "1.0")     : "1.0";
 
-        ModelBuilder2.ApiDefinitionBuilder api = ModelBuilder2.api(name, version);
+        ModelBuilder.ApiDefinitionBuilder api = ModelBuilder.api(name, version);
         if (openAPI.getInfo() != null && openAPI.getInfo().getDescription() != null)
             api.description(openAPI.getInfo().getDescription());
 
@@ -80,7 +80,7 @@ public class OpenApiImporter {
         }
 
         // Operations grouped by first tag
-        Map<String, ModelBuilder2.OperationGroupBuilder> groups = new LinkedHashMap<>();
+        Map<String, ModelBuilder.OperationGroupBuilder> groups = new LinkedHashMap<>();
         List<Operation> ungrouped = new ArrayList<>();
 
         if (openAPI.getPaths() != null) {
@@ -89,7 +89,7 @@ public class OpenApiImporter {
                     Operation converted = convertOperation(path, method.name(), op, pathItem);
                     List<String> tags = op.getTags();
                     if (tags != null && !tags.isEmpty()) {
-                        groups.computeIfAbsent(tags.get(0), ModelBuilder2::group).operation(converted);
+                        groups.computeIfAbsent(tags.get(0), ModelBuilder::group).operation(converted);
                     } else {
                         ungrouped.add(converted);
                     }
@@ -111,7 +111,7 @@ public class OpenApiImporter {
         String name = op.getOperationId() != null ? op.getOperationId()
                 : httpMethodName.toLowerCase(Locale.ROOT) + pathToName(path);
 
-        ModelBuilder2.OperationBuilder builder = ModelBuilder2.operation(name);
+        ModelBuilder.OperationBuilder builder = ModelBuilder.operation(name);
 
         String desc = op.getDescription() != null ? op.getDescription() : op.getSummary();
         if (desc != null) builder.description(desc);
@@ -200,7 +200,7 @@ public class OpenApiImporter {
                 || "application/x-ndjson".equals(contentType)
                 || "application/octet-stream".equals(contentType);
 
-        ModelBuilder2.OperationResultBuilder b = ModelBuilder2.result(type)
+        ModelBuilder.OperationResultBuilder b = ModelBuilder.result(type)
                 .contentType(contentType)
                 .streaming(streaming);
 
@@ -211,7 +211,7 @@ public class OpenApiImporter {
 
     private static OperationError convertErrorResponse(int code, ApiResponse response) {
         String message = nvl(response.getDescription(), "HTTP " + code);
-        ModelBuilder2.OperationErrorBuilder b = ModelBuilder2.error("HTTP_" + code, message).httpStatus(code);
+        ModelBuilder.OperationErrorBuilder b = ModelBuilder.error("HTTP_" + code, message).httpStatus(code);
         ErrorCategory category = httpStatusToCategory(code);
         if (category != null) b.category(category);
         return b.build();

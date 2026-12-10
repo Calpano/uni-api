@@ -1,7 +1,7 @@
 package com.calpano.uniapi.io;
 
 import com.calpano.uniapi.model.AuthBuilder;
-import com.calpano.uniapi.model.ModelBuilder2;
+import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.ParamBuilder;
 import com.calpano.uniapi.model.auth.OAuthFlowType;
 import com.calpano.uniapi.model.core.*;
@@ -21,38 +21,38 @@ class OpenApiExporterTest {
 
     @BeforeAll
     static void buildApi() {
-        petstore = ModelBuilder2.api("Petstore", "1.0")
+        petstore = ModelBuilder.api("Petstore", "1.0")
                 .description("A sample pet store API")
                 .auth(AuthBuilder.bearerAuth().build())
-                .group(ModelBuilder2.group("pets")
-                        .operation(ModelBuilder2.operation("listPets")
+                .group(ModelBuilder.group("pets")
+                        .operation(ModelBuilder.operation("listPets")
                                 .httpMethod(HttpMethod.GET)
                                 .description("List all pets")
                                 .param(ParamBuilder.single("limit", ParamBuilder.integerType().minValue(1).maxValue(100).build())
                                         .binding(ParameterBinding.QUERY).build())
-                                .result(ModelBuilder2.result(ParamBuilder.arrayType(ParamBuilder.objectType().build()).build())
+                                .result(ModelBuilder.result(ParamBuilder.arrayType(ParamBuilder.objectType().build()).build())
                                         .contentType("application/json").build())
-                                .error(ModelBuilder2.error("HTTP_500", "Unexpected error").httpStatus(500)
+                                .error(ModelBuilder.error("HTTP_500", "Unexpected error").httpStatus(500)
                                         .category(ErrorCategory.SERVER_ERROR).build())
                                 .build())
-                        .operation(ModelBuilder2.operation("createPet")
+                        .operation(ModelBuilder.operation("createPet")
                                 .httpMethod(HttpMethod.POST)
                                 .param(ParamBuilder.single("body", ParamBuilder.objectType()
                                         .property("name", ParamBuilder.stringType().build())
                                         .required("name").build())
                                         .binding(ParameterBinding.BODY).required(true).build())
-                                .result(ModelBuilder2.result(ParamBuilder.objectType().build())
+                                .result(ModelBuilder.result(ParamBuilder.objectType().build())
                                         .contentType("application/json").build())
-                                .error(ModelBuilder2.error("HTTP_422", "Validation error").httpStatus(422)
+                                .error(ModelBuilder.error("HTTP_422", "Validation error").httpStatus(422)
                                         .category(ErrorCategory.UNPROCESSABLE).build())
                                 .build())
-                        .operation(ModelBuilder2.operation("getPet")
+                        .operation(ModelBuilder.operation("getPet")
                                 .httpMethod(HttpMethod.GET)
                                 .param(ParamBuilder.single("petId", ParamBuilder.stringType().build())
                                         .binding(ParameterBinding.PATH).required(true).build())
-                                .result(ModelBuilder2.result(ParamBuilder.objectType().build())
+                                .result(ModelBuilder.result(ParamBuilder.objectType().build())
                                         .contentType("application/json").build())
-                                .error(ModelBuilder2.error("HTTP_404", "Not found").httpStatus(404)
+                                .error(ModelBuilder.error("HTTP_404", "Not found").httpStatus(404)
                                         .category(ErrorCategory.NOT_FOUND).build())
                                 .build())
                         .build())
@@ -138,12 +138,12 @@ class OpenApiExporterTest {
 
     @Test
     void oauthFlowsMapped() {
-        ApiDefinition withOAuth = ModelBuilder2.api("OAuthAPI", "1.0")
+        ApiDefinition withOAuth = ModelBuilder.api("OAuthAPI", "1.0")
                 .auth(AuthBuilder.oauthAuth()
                         .flow(AuthBuilder.oauthFlow(OAuthFlowType.CLIENT_CREDENTIALS, "https://auth.example.com/token")
                                 .scope("read:data", "Read access").build())
                         .build())
-                .operation(ModelBuilder2.operation("getData").httpMethod(HttpMethod.GET).build())
+                .operation(ModelBuilder.operation("getData").httpMethod(HttpMethod.GET).build())
                 .build();
 
         OpenAPI out = OpenApiExporter.toOpenApi(withOAuth);

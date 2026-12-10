@@ -22,7 +22,7 @@ import java.util.*;
  * for parameter/type builders see {@link ParamBuilder}. Jackson mixins handle {@code @type}
  * discriminators for all sealed hierarchies.
  */
-public class ModelBuilder2 {
+public class ModelBuilder {
 
     // ── JSON ─────────────────────────────────────────────────────────────────
 

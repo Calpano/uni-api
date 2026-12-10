@@ -1,6 +1,6 @@
 package com.calpano.uniapi.io;
 
-import com.calpano.uniapi.model.ModelBuilder2;
+import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.auth.ApiKeyAuth;
 import com.calpano.uniapi.model.auth.AuthScheme;
 import com.calpano.uniapi.model.auth.BearerAuth;
@@ -101,8 +101,8 @@ class OpenApiImporterTest {
 
     @Test
     void roundTripJson() {
-        String json = ModelBuilder2.toJson(api);
-        ApiDefinition restored = ModelBuilder2.fromJson(json, ApiDefinition.class);
+        String json = ModelBuilder.toJson(api);
+        ApiDefinition restored = ModelBuilder.fromJson(json, ApiDefinition.class);
         assertThat(restored.name()).isEqualTo(api.name());
         assertThat(restored.groups().get(0).operations()).hasSize(4);
     }

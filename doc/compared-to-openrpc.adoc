@@ -43,20 +43,20 @@ their parameters, their results, and their error codes.
 
 == What is uni-api?
 
-uni-api is a Java library that lets you describe an API once — as a `UniApiDefinition` — and
+uni-api is a Java library that lets you describe an API once — as a `ApiDefinition` — and
 expose it simultaneously as a REST server, a CLI tool, and an MCP server.
 The definition is expressed via a fluent Java DSL (ModelBuilder), not a separate file.
 
 .Equivalent uni-api definition
 [source,java]
 ----
-UniApiDefinition def = ModelBuilder.api("my-service", "1.0")
+ApiDefinition def = ModelBuilder.api("my-service", "1.0")
     .operation(ModelBuilder.operation("greet")
         .description("Returns a greeting")
-        .param(ModelBuilder.single("name",
-            ModelBuilder.stringType().minLength(1).build())
+        .param(ParamBuilder.single("name",
+            ParamBuilder.stringType().minLength(1).build())
             .build())
-        .result(ModelBuilder.result(ModelBuilder.stringType().build()).build())
+        .result(ModelBuilder.result(ParamBuilder.stringType().build()).build())
         .build())
     .build();
 ----
@@ -106,7 +106,7 @@ Both models share the same core abstractions for describing callable units of an
 
 | Machine-readable
 | The document is the machine-readable artefact; tooling reads it
-| The `UniApiDefinition` object graph is the machine-readable artefact; adapters read it at runtime
+| The `ApiDefinition` object graph is the machine-readable artefact; adapters read it at runtime
 
 | Human documentation
 | `info.description`, per-method `description`, per-param `description`
@@ -123,7 +123,7 @@ OpenRPC:: Exclusively describes JSON-RPC 2.0 over any transport. It is a
 CLI flags, or environment variables.
 
 uni-api:: Simultaneously targets *four* transports — REST (HTTP), CLI, MCP (JSON-RPC), and
-Java. A single `UniApiDefinition` generates an OpenAPI spec, picocli commands, and MCP
+Java. A single `ApiDefinition` generates an OpenAPI spec, picocli commands, and MCP
 tool schemas from the same source. OpenRPC is one possible *output* of the definition, not
 the definition itself.
 

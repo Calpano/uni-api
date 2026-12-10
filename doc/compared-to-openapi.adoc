@@ -48,7 +48,7 @@ paths:
 
 == What is uni-api?
 
-uni-api describes an API once as a `UniApiDefinition` Java object and exposes it
+uni-api describes an API once as a `ApiDefinition` Java object and exposes it
 simultaneously as a REST server, a CLI tool, and an MCP server — all from a single
 `IExecutor` implementation.
 The REST adapter auto-generates an OpenAPI spec from the live definition at request time.
@@ -56,13 +56,13 @@ The REST adapter auto-generates an OpenAPI spec from the live definition at requ
 .Equivalent uni-api definition
 [source,java]
 ----
-UniApiDefinition def = ModelBuilder.api("my-service", "1.0")
+ApiDefinition def = ModelBuilder.api("my-service", "1.0")
     .operation(ModelBuilder.operation("greet")
         .description("Returns a greeting")
-        .param(ModelBuilder.single("name",
-            ModelBuilder.stringType().minLength(1).build())
+        .param(ParamBuilder.single("name",
+            ParamBuilder.stringType().minLength(1).build())
             .build())
-        .result(ModelBuilder.result(ModelBuilder.stringType().build()).build())
+        .result(ModelBuilder.result(ParamBuilder.stringType().build()).build())
         .error(ModelBuilder.error("BAD_INPUT", "Invalid name supplied")
             .httpStatus(400).exitCode(2).build())
         .build())
@@ -92,7 +92,7 @@ structured errors, using JSON Schema as the common type vocabulary.
 
 | API identity
 | `info.title`, `info.version`, `info.description`
-| `UniApiDefinition.name()`, `.version()`, `.description()`
+| `ApiDefinition.name()`, `.version()`, `.description()`
 
 | Operation unit
 | `PathItem` + HTTP method (e.g. `GET /greet`) with `operationId`
@@ -136,7 +136,7 @@ structured errors, using JSON Schema as the common type vocabulary.
 
 | Per-operation auth override
 | `security[]` on the operation overrides the global `security[]`
-| `Operation.authOverride()` overrides `UniApiDefinition.defaultAuth()`
+| `Operation.authOverride()` overrides `ApiDefinition.defaultAuth()`
 
 | Reusable definitions
 | `components.schemas`, `components.parameters`, `components.responses`, `components.securitySchemes`
@@ -158,7 +158,7 @@ automatically update the other. Annotations (`@Operation`, `@Parameter`) or code
 generators partially bridge the gap but require a build step.
 
 uni-api:: A Java *object graph* built by the `ModelBuilder` DSL at runtime.
-There is no separate file. The `UniApiDefinition` the REST adapter reads at
+There is no separate file. The `ApiDefinition` the REST adapter reads at
 `GET /openapi.json` time is the same object the `IExecutor` was registered with — they
 cannot drift. Renaming an operation in the DSL immediately changes the generated spec,
 the CLI sub-command, and the MCP tool name simultaneously.
@@ -174,7 +174,7 @@ OpenAPI:: Describes HTTP endpoints. Every concept — paths, methods, headers, s
 content negotiation — is HTTP-specific. There is no model for CLI flags, stdin pipes,
 or JSON-RPC tool calls.
 
-uni-api:: A single `UniApiDefinition` is simultaneously projected onto:
+uni-api:: A single `ApiDefinition` is simultaneously projected onto:
 
 [horizontal]
 REST adapter::: `POST /api/operations/{name}` + auto-generated OpenAPI spec
@@ -352,7 +352,7 @@ by `security[]` arrays at the document or operation level. Supported types:
 `http` (basic / bearer), `apiKey` (header, query, or cookie), `oauth2`
 (implicit, password, clientCredentials, authorizationCode), `openIdConnect`.
 
-uni-api:: `AuthScheme` is a first-class field on `UniApiDefinition` (default) and
+uni-api:: `AuthScheme` is a first-class field on `ApiDefinition` (default) and
 `Operation` (override). In addition to the schemes OpenAPI supports, uni-api adds:
 
 EnvVarAuth:: Environment variable (`$API_KEY`). Meaningful only for CLI; the REST and
@@ -470,4 +470,4 @@ uni-api is a *runtime-native abstraction* for four protocols at once, designed s
 single Java definition never drifts from its generated specs and never requires
 duplication across transports.
 The OpenAPI spec that uni-api's REST adapter generates at `GET /openapi.json` is a
-*projection* of the `UniApiDefinition` — one of several outputs, not the source of truth.
+*projection* of the `ApiDefinition` — one of several outputs, not the source of truth.
