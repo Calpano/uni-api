@@ -1,0 +1,13 @@
+harbor.yaml ..label.. Harbor API
+..source uri.. https://raw.githubusercontent.com/goharbor/harbor/09e7a9e4eecfe593890e86c5eac80b3e26b951e6/api/v2.0/swagger.yaml
+..source repository.. https://github.com/goharbor/harbor
+..source path.. api/v2.0/swagger.yaml
+..source branch.. main
+..source commit.. 09e7a9e4eecfe593890e86c5eac80b3e26b951e6
+..collected.. 2026-12-10
+..license.. Apache-2.0
+..license uri.. https://github.com/goharbor/harbor/blob/09e7a9e4eecfe593890e86c5eac80b3e26b951e6/LICENSE
+..openapi version.. 2.0
+..api version.. 2.0
+..sha256.. 31b2704922bafe8eb95b840d2828661454ed1e3aa3cf7b4779249a18b6a54821
+..size bytes.. 327408

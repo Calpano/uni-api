@@ -1,0 +1,14 @@
+pokeapi.yaml ..label.. PokéAPI
+..source uri.. https://raw.githubusercontent.com/PokeAPI/pokeapi/5787c890a4d0650e4c624bf1d17e5e7286b4500c/openapi.yml
+..source repository.. https://github.com/PokeAPI/pokeapi
+..source path.. openapi.yml
+..source branch.. master
+..source commit.. 5787c890a4d0650e4c624bf1d17e5e7286b4500c
+..collected.. 2026-12-10
+..license.. BSD-3-Clause
+..license uri.. https://github.com/PokeAPI/pokeapi/blob/5787c890a4d0650e4c624bf1d17e5e7286b4500c/LICENSE.md
+..copyright.. Copyright (c) © 2013–2023 Paul Hallett and PokéAPI contributors (https://github.com/PokeAPI/pokeapi#contributing). Pokémon and Pokémon character names are trademarks of Nintendo.
+..openapi version.. 3.1.0
+..api version.. 2.10.0
+..sha256.. 497e8c4aec10e259a93c5c61f79daf418cee65c1f5e1c748ce1e4cc7c4a7805c
+..size bytes.. 325402

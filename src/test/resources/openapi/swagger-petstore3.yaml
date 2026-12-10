@@ -16,30 +16,30 @@ info:
   license:
     name: Apache 2.0
     url: https://www.apache.org/licenses/LICENSE-2.0.html
-  version: 1.0.27
+  version: 1.0.30-SNAPSHOT
 externalDocs:
   description: Find out more about Swagger
   url: https://swagger.io
 servers:
-- url: /api/v3
+  - url: https://petstore3.swagger.io/api/v3
 tags:
-- name: pet
-  description: Everything about your Pets
-  externalDocs:
-    description: Find out more
-    url: https://swagger.io
-- name: store
-  description: Access to Petstore orders
-  externalDocs:
-    description: Find out more about our store
-    url: https://swagger.io
-- name: user
-  description: Operations about user
+  - name: pet
+    description: Everything about your Pets
+    externalDocs:
+      description: Find out more
+      url: https://swagger.io
+  - name: store
+    description: Access to Petstore orders
+    externalDocs:
+      description: Find out more about our store
+      url: https://swagger.io
+  - name: user
+    description: Operations about user
 paths:
   /pet:
     put:
       tags:
-      - pet
+        - pet
       summary: Update an existing pet.
       description: Update an existing pet by Id.
       operationId: updatePet
@@ -57,7 +57,7 @@ paths:
               $ref: '#/components/schemas/Pet'
         required: true
       responses:
-        "200":
+        '200':
           description: Successful operation
           content:
             application/json:
@@ -66,21 +66,21 @@ paths:
             application/xml:
               schema:
                 $ref: '#/components/schemas/Pet'
-        "400":
+        '400':
           description: Invalid ID supplied
-        "404":
+        '404':
           description: Pet not found
-        "422":
+        '422':
           description: Validation exception
         default:
           description: Unexpected error
       security:
-      - petstore_auth:
-        - write:pets
-        - read:pets
+        - petstore_auth:
+            - write:pets
+            - read:pets
     post:
       tags:
-      - pet
+        - pet
       summary: Add a new pet to the store.
       description: Add a new pet to the store.
       operationId: addPet
@@ -98,7 +98,7 @@ paths:
               $ref: '#/components/schemas/Pet'
         required: true
       responses:
-        "200":
+        '200':
           description: Successful operation
           content:
             application/json:
@@ -107,38 +107,38 @@ paths:
             application/xml:
               schema:
                 $ref: '#/components/schemas/Pet'
-        "400":
+        '400':
           description: Invalid input
-        "422":
+        '422':
           description: Validation exception
         default:
           description: Unexpected error
       security:
-      - petstore_auth:
-        - write:pets
-        - read:pets
+        - petstore_auth:
+            - write:pets
+            - read:pets
   /pet/findByStatus:
     get:
       tags:
-      - pet
+        - pet
       summary: Finds Pets by status.
       description: Multiple status values can be provided with comma separated strings.
       operationId: findPetsByStatus
       parameters:
-      - name: status
-        in: query
-        description: Status values that need to be considered for filter
-        required: true
-        explode: true
-        schema:
-          type: string
-          default: available
-          enum:
-          - available
-          - pending
-          - sold
+        - name: status
+          in: query
+          description: Status values that need to be considered for filter
+          required: true
+          explode: true
+          schema:
+            type: string
+            default: available
+            enum:
+              - available
+              - pending
+              - sold
       responses:
-        "200":
+        '200':
           description: successful operation
           content:
             application/json:
@@ -151,34 +151,33 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Pet'
-        "400":
+        '400':
           description: Invalid status value
         default:
           description: Unexpected error
       security:
-      - petstore_auth:
-        - write:pets
-        - read:pets
+        - petstore_auth:
+            - write:pets
+            - read:pets
   /pet/findByTags:
     get:
       tags:
-      - pet
+        - pet
       summary: Finds Pets by tags.
-      description: "Multiple tags can be provided with comma separated strings. Use\
-        \ tag1, tag2, tag3 for testing."
+      description: Multiple tags can be provided with comma separated strings. Use tag1, tag2, tag3 for testing.
       operationId: findPetsByTags
       parameters:
-      - name: tags
-        in: query
-        description: Tags to filter by
-        required: true
-        explode: true
-        schema:
-          type: array
-          items:
-            type: string
+        - name: tags
+          in: query
+          description: Tags to filter by
+          required: true
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
       responses:
-        "200":
+        '200':
           description: successful operation
           content:
             application/json:
@@ -191,31 +190,31 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Pet'
-        "400":
+        '400':
           description: Invalid tag value
         default:
           description: Unexpected error
       security:
-      - petstore_auth:
-        - write:pets
-        - read:pets
+        - petstore_auth:
+            - write:pets
+            - read:pets
   /pet/{petId}:
     get:
       tags:
-      - pet
+        - pet
       summary: Find pet by ID.
       description: Returns a single pet.
       operationId: getPetById
       parameters:
-      - name: petId
-        in: path
-        description: ID of pet to return
-        required: true
-        schema:
-          type: integer
-          format: int64
+        - name: petId
+          in: path
+          description: ID of pet to return
+          required: true
+          schema:
+            type: integer
+            format: int64
       responses:
-        "200":
+        '200':
           description: successful operation
           content:
             application/json:
@@ -224,43 +223,43 @@ paths:
             application/xml:
               schema:
                 $ref: '#/components/schemas/Pet'
-        "400":
+        '400':
           description: Invalid ID supplied
-        "404":
+        '404':
           description: Pet not found
         default:
           description: Unexpected error
       security:
-      - api_key: []
-      - petstore_auth:
-        - write:pets
-        - read:pets
+        - api_key: []
+        - petstore_auth:
+            - write:pets
+            - read:pets
     post:
       tags:
-      - pet
+        - pet
       summary: Updates a pet in the store with form data.
       description: Updates a pet resource based on the form data.
       operationId: updatePetWithForm
       parameters:
-      - name: petId
-        in: path
-        description: ID of pet that needs to be updated
-        required: true
-        schema:
-          type: integer
-          format: int64
-      - name: name
-        in: query
-        description: Name of pet that needs to be updated
-        schema:
-          type: string
-      - name: status
-        in: query
-        description: Status of pet that needs to be updated
-        schema:
-          type: string
+        - name: petId
+          in: path
+          description: ID of pet that needs to be updated
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: name
+          in: query
+          description: Name of pet that needs to be updated
+          schema:
+            type: string
+        - name: status
+          in: query
+          description: Status of pet that needs to be updated
+          schema:
+            type: string
       responses:
-        "200":
+        '200':
           description: successful operation
           content:
             application/json:
@@ -269,66 +268,66 @@ paths:
             application/xml:
               schema:
                 $ref: '#/components/schemas/Pet'
-        "400":
+        '400':
           description: Invalid input
         default:
           description: Unexpected error
       security:
-      - petstore_auth:
-        - write:pets
-        - read:pets
+        - petstore_auth:
+            - write:pets
+            - read:pets
     delete:
       tags:
-      - pet
+        - pet
       summary: Deletes a pet.
       description: Delete a pet.
       operationId: deletePet
       parameters:
-      - name: api_key
-        in: header
-        description: ""
-        required: false
-        schema:
-          type: string
-      - name: petId
-        in: path
-        description: Pet id to delete
-        required: true
-        schema:
-          type: integer
-          format: int64
+        - name: api_key
+          in: header
+          description: ''
+          required: false
+          schema:
+            type: string
+        - name: petId
+          in: path
+          description: Pet id to delete
+          required: true
+          schema:
+            type: integer
+            format: int64
       responses:
-        "200":
+        '200':
           description: Pet deleted
-        "400":
+        '400':
           description: Invalid pet value
         default:
           description: Unexpected error
       security:
-      - petstore_auth:
-        - write:pets
-        - read:pets
+        - petstore_auth:
+            - write:pets
+            - read:pets
   /pet/{petId}/uploadImage:
     post:
       tags:
-      - pet
+        - pet
       summary: Uploads an image.
       description: Upload image of the pet.
       operationId: uploadFile
       parameters:
-      - name: petId
-        in: path
-        description: ID of pet to update
-        required: true
-        schema:
-          type: integer
-          format: int64
-      - name: additionalMetadata
-        in: query
-        description: Additional Metadata
-        required: false
-        schema:
-          type: string
+        - name: petId
+          in: path
+          description: ID of pet to update
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: additionalMetadata
+          in: query
+          description: Additional Metadata
+          required: false
+          schema:
+            type: string
       requestBody:
         content:
           application/octet-stream:
@@ -336,31 +335,32 @@ paths:
               type: string
               format: binary
       responses:
-        "200":
+        '200':
           description: successful operation
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
-        "400":
+        '400':
           description: No file uploaded
-        "404":
+        '404':
           description: Pet not found
         default:
           description: Unexpected error
       security:
-      - petstore_auth:
-        - write:pets
-        - read:pets
+        - petstore_auth:
+            - write:pets
+            - read:pets
   /store/inventory:
     get:
       tags:
-      - store
+        - store
       summary: Returns pet inventories by status.
       description: Returns a map of status codes to quantities.
       operationId: getInventory
+      x-swagger-router-controller: OrderController
       responses:
-        "200":
+        '200':
           description: successful operation
           content:
             application/json:
@@ -372,13 +372,14 @@ paths:
         default:
           description: Unexpected error
       security:
-      - api_key: []
+        - api_key: []
   /store/order:
     post:
       tags:
-      - store
+        - store
       summary: Place an order for a pet.
       description: Place a new order in the store.
+      x-swagger-router-controller: OrderController
       operationId: placeOrder
       requestBody:
         content:
@@ -392,36 +393,36 @@ paths:
             schema:
               $ref: '#/components/schemas/Order'
       responses:
-        "200":
+        '200':
           description: successful operation
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Order'
-        "400":
+        '400':
           description: Invalid input
-        "422":
+        '422':
           description: Validation exception
         default:
           description: Unexpected error
   /store/order/{orderId}:
     get:
       tags:
-      - store
+        - store
       summary: Find purchase order by ID.
-      description: For valid response try integer IDs with value <= 5 or > 10. Other
-        values will generate exceptions.
+      x-swagger-router-controller: OrderController
+      description: For valid response try integer IDs with value <= 5 or > 10. Other values will generate exceptions.
       operationId: getOrderById
       parameters:
-      - name: orderId
-        in: path
-        description: ID of order that needs to be fetched
-        required: true
-        schema:
-          type: integer
-          format: int64
+        - name: orderId
+          in: path
+          description: ID of order that needs to be fetched
+          required: true
+          schema:
+            type: integer
+            format: int64
       responses:
-        "200":
+        '200':
           description: successful operation
           content:
             application/json:
@@ -430,42 +431,43 @@ paths:
             application/xml:
               schema:
                 $ref: '#/components/schemas/Order'
-        "400":
+        '400':
           description: Invalid ID supplied
-        "404":
+        '404':
           description: Order not found
         default:
           description: Unexpected error
     delete:
       tags:
-      - store
+        - store
       summary: Delete purchase order by identifier.
-      description: For valid response try integer IDs with value < 1000. Anything
-        above 1000 or non-integers will generate API errors.
+      description: For valid response try integer IDs with value < 1000. Anything above 1000 or non-integers will generate API errors.
+      x-swagger-router-controller: OrderController
       operationId: deleteOrder
       parameters:
-      - name: orderId
-        in: path
-        description: ID of the order that needs to be deleted
-        required: true
-        schema:
-          type: integer
-          format: int64
+        - name: orderId
+          in: path
+          description: ID of the order that needs to be deleted
+          required: true
+          schema:
+            type: integer
+            format: int64
       responses:
-        "200":
+        '200':
           description: order deleted
-        "400":
+        '400':
           description: Invalid ID supplied
-        "404":
+        '404':
           description: Order not found
         default:
           description: Unexpected error
   /user:
     post:
       tags:
-      - user
+        - user
       summary: Create user.
       description: This can only be done by the logged in user.
+      x-swagger-router-controller: UserController
       operationId: createUser
       requestBody:
         description: Created user object
@@ -480,7 +482,7 @@ paths:
             schema:
               $ref: '#/components/schemas/User'
       responses:
-        "200":
+        '200':
           description: successful operation
           content:
             application/json:
@@ -494,9 +496,10 @@ paths:
   /user/createWithList:
     post:
       tags:
-      - user
+        - user
       summary: Creates list of users with given input array.
       description: Creates list of users with given input array.
+      x-swagger-router-controller: UserController
       operationId: createUsersWithListInput
       requestBody:
         content:
@@ -506,7 +509,7 @@ paths:
               items:
                 $ref: '#/components/schemas/User'
       responses:
-        "200":
+        '200':
           description: Successful operation
           content:
             application/json:
@@ -520,25 +523,25 @@ paths:
   /user/login:
     get:
       tags:
-      - user
+        - user
       summary: Logs user into the system.
       description: Log into the system.
       operationId: loginUser
       parameters:
-      - name: username
-        in: query
-        description: The user name for login
-        required: false
-        schema:
-          type: string
-      - name: password
-        in: query
-        description: The password for login in clear text
-        required: false
-        schema:
-          type: string
+        - name: username
+          in: query
+          description: The user name for login
+          required: false
+          schema:
+            type: string
+        - name: password
+          in: query
+          description: The password for login in clear text
+          required: false
+          schema:
+            type: string
       responses:
-        "200":
+        '200':
           description: successful operation
           headers:
             X-Rate-Limit:
@@ -558,39 +561,39 @@ paths:
             application/json:
               schema:
                 type: string
-        "400":
+        '400':
           description: Invalid username/password supplied
         default:
           description: Unexpected error
   /user/logout:
     get:
       tags:
-      - user
+        - user
       summary: Logs out current logged in user session.
       description: Log user out of the system.
       operationId: logoutUser
       parameters: []
       responses:
-        "200":
+        '200':
           description: successful operation
         default:
           description: Unexpected error
   /user/{username}:
     get:
       tags:
-      - user
+        - user
       summary: Get user by user name.
       description: Get user detail based on username.
       operationId: getUserByName
       parameters:
-      - name: username
-        in: path
-        description: The name that needs to be fetched. Use user1 for testing
-        required: true
-        schema:
-          type: string
+        - name: username
+          in: path
+          description: The name that needs to be fetched. Use user1 for testing
+          required: true
+          schema:
+            type: string
       responses:
-        "200":
+        '200':
           description: successful operation
           content:
             application/json:
@@ -599,25 +602,26 @@ paths:
             application/xml:
               schema:
                 $ref: '#/components/schemas/User'
-        "400":
+        '400':
           description: Invalid username supplied
-        "404":
+        '404':
           description: User not found
         default:
           description: Unexpected error
     put:
       tags:
-      - user
+        - user
       summary: Update user resource.
       description: This can only be done by the logged in user.
+      x-swagger-router-controller: UserController
       operationId: updateUser
       parameters:
-      - name: username
-        in: path
-        description: name that need to be deleted
-        required: true
-        schema:
-          type: string
+        - name: username
+          in: path
+          description: name that need to be deleted
+          required: true
+          schema:
+            type: string
       requestBody:
         description: Update an existent user in the store
         content:
@@ -631,39 +635,40 @@ paths:
             schema:
               $ref: '#/components/schemas/User'
       responses:
-        "200":
+        '200':
           description: successful operation
-        "400":
+        '400':
           description: bad request
-        "404":
+        '404':
           description: user not found
         default:
           description: Unexpected error
     delete:
       tags:
-      - user
+        - user
       summary: Delete user resource.
       description: This can only be done by the logged in user.
       operationId: deleteUser
       parameters:
-      - name: username
-        in: path
-        description: The name that needs to be deleted
-        required: true
-        schema:
-          type: string
+        - name: username
+          in: path
+          description: The name that needs to be deleted
+          required: true
+          schema:
+            type: string
       responses:
-        "200":
+        '200':
           description: User deleted
-        "400":
+        '400':
           description: Invalid username supplied
-        "404":
+        '404':
           description: User not found
         default:
           description: Unexpected error
 components:
   schemas:
     Order:
+      x-swagger-router-model: io.swagger.petstore.model.Order
       type: object
       properties:
         id:
@@ -686,14 +691,15 @@ components:
           description: Order Status
           example: approved
           enum:
-          - placed
-          - approved
-          - delivered
+            - placed
+            - approved
+            - delivered
         complete:
           type: boolean
       xml:
         name: order
     Category:
+      x-swagger-router-model: io.swagger.petstore.model.Category
       type: object
       properties:
         id:
@@ -706,6 +712,7 @@ components:
       xml:
         name: category
     User:
+      x-swagger-router-model: io.swagger.petstore.model.User
       type: object
       properties:
         id:
@@ -726,10 +733,10 @@ components:
           example: john@email.com
         password:
           type: string
-          example: "12345"
+          example: '12345'
         phone:
           type: string
-          example: "12345"
+          example: '12345'
         userStatus:
           type: integer
           description: User Status
@@ -738,6 +745,7 @@ components:
       xml:
         name: user
     Tag:
+      x-swagger-router-model: io.swagger.petstore.model.Tag
       type: object
       properties:
         id:
@@ -748,9 +756,10 @@ components:
       xml:
         name: tag
     Pet:
+      x-swagger-router-model: io.swagger.petstore.model.Pet
       required:
-      - name
-      - photoUrls
+        - name
+        - photoUrls
       type: object
       properties:
         id:
@@ -780,9 +789,9 @@ components:
           type: string
           description: pet status in the store
           enum:
-          - available
-          - pending
-          - sold
+            - available
+            - pending
+            - sold
       xml:
         name: pet
     ApiResponse:
@@ -822,8 +831,8 @@ components:
         implicit:
           authorizationUrl: https://petstore3.swagger.io/oauth/authorize
           scopes:
-            write:pets: modify pets in your account
-            read:pets: read your pets
+            "write:pets": modify pets in your account
+            "read:pets": read your pets
     api_key:
       type: apiKey
       name: api_key

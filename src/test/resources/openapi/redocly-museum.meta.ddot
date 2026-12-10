@@ -1,0 +1,14 @@
+redocly-museum.yaml ..label.. Redocly Museum API
+..source uri.. https://raw.githubusercontent.com/Redocly/museum-openapi-example/2770b2b2e59832d245c7b0eb0badf6568d7efb53/openapi.yaml
+..source repository.. https://github.com/Redocly/museum-openapi-example
+..source path.. openapi.yaml
+..source branch.. main
+..source commit.. 2770b2b2e59832d245c7b0eb0badf6568d7efb53
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/Redocly/museum-openapi-example/blob/2770b2b2e59832d245c7b0eb0badf6568d7efb53/LICENSE
+..copyright.. Copyright (c) 2023 Redocly Inc
+..openapi version.. 3.1.0
+..api version.. 1.2.1
+..sha256.. 2d88e96a1860382fa86e15af892c50d95ae81d53324ac9b07aa9e6a72a8974aa
+..size bytes.. 23137

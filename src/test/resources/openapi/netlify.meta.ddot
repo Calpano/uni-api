@@ -1,0 +1,14 @@
+netlify.yaml ..label.. Netlify's API documentation
+..source uri.. https://raw.githubusercontent.com/netlify/open-api/68c277e074f017accb2d8df9861f36131c1d2c41/swagger.yml
+..source repository.. https://github.com/netlify/open-api
+..source path.. swagger.yml
+..source branch.. master
+..source commit.. 68c277e074f017accb2d8df9861f36131c1d2c41
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/netlify/open-api/blob/68c277e074f017accb2d8df9861f36131c1d2c41/LICENSE
+..copyright.. Copyright (c) 2016 Netlify.
+..openapi version.. 2.0
+..api version.. 3.0.0
+..sha256.. c429561c01610f05a66eb0ff7b358e5acaa724c9364c5f32b5ee85264375817d
+..size bytes.. 188067

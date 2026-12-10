@@ -1,0 +1,15 @@
+openbanking-confirmation-funds.yaml ..label.. Confirmation of Funds API Specification
+..source uri.. https://raw.githubusercontent.com/OpenBankingUK/read-write-api-specs/484a1795680d9852600247878b9fd2bfe584c0aa/dist/openapi/confirmation-funds-openapi.yaml
+..source repository.. https://github.com/OpenBankingUK/read-write-api-specs
+..source path.. dist/openapi/confirmation-funds-openapi.yaml
+..source branch.. master
+..source commit.. 484a1795680d9852600247878b9fd2bfe584c0aa
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://www.openbanking.org.uk/open-licence/
+..copyright.. Copyright 2023 Open Banking Limited ,, ..stated at.. https://www.openbanking.org.uk/open-licence/
+..openapi version.. 3.0.0
+..api version.. 4.0.1
+..sha256.. b3f67068dbfc944e597337c56da70ea97374eb9ad6cd030681ac22b6b37e5169
+..size bytes.. 39346
+..note.. Open Banking Limited publishes its specifications under its 'Open Licence', which is the MIT licence; the repository has no LICENSE file

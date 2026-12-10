@@ -1,0 +1,14 @@
+qdrant.json ..label.. Qdrant API
+..source uri.. https://raw.githubusercontent.com/qdrant/qdrant/9195906acdca6701c8cff9e348e3779ba7be4a9e/docs/redoc/master/openapi.json
+..source repository.. https://github.com/qdrant/qdrant
+..source path.. docs/redoc/master/openapi.json
+..source branch.. master
+..source commit.. 9195906acdca6701c8cff9e348e3779ba7be4a9e
+..collected.. 2026-12-10
+..license.. Apache-2.0
+..license uri.. https://github.com/qdrant/qdrant/blob/9195906acdca6701c8cff9e348e3779ba7be4a9e/LICENSE
+..copyright.. Copyright 2026 Qdrant Solutions GmbH
+..openapi version.. 3.0.1
+..api version.. master
+..sha256.. 8f726528b14ed2dcb81311ec6f7e51c54be0ab5233da007c8c247ac759b7f2b2
+..size bytes.. 543893

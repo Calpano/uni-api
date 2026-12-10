@@ -1,0 +1,14 @@
+adyen-payout-v68.yaml ..label.. Adyen Payout API
+..source uri.. https://raw.githubusercontent.com/Adyen/adyen-openapi/8970742dab9d439592e32d8f613cffc289b47028/yaml/PayoutService-v68.yaml
+..source repository.. https://github.com/Adyen/adyen-openapi
+..source path.. yaml/PayoutService-v68.yaml
+..source branch.. main
+..source commit.. 8970742dab9d439592e32d8f613cffc289b47028
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/Adyen/adyen-openapi/blob/8970742dab9d439592e32d8f613cffc289b47028/LICENSE
+..copyright.. Copyright (c) 2017 Adyen bv
+..openapi version.. 3.1.0
+..api version.. 68
+..sha256.. 0c72b488708d3fc2c3f3517e2d7fefa4ee0b5990c94db687b1f8765e61d3542e
+..size bytes.. 93381

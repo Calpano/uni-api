@@ -1,0 +1,13 @@
+swagger-petstore3.yaml ..label.. Swagger Petstore - OpenAPI 3.0
+..source uri.. https://raw.githubusercontent.com/swagger-api/swagger-petstore/5cb909fc7780bc708151bce0014939acba8b212a/src/main/resources/openapi.yaml
+..source repository.. https://github.com/swagger-api/swagger-petstore
+..source path.. src/main/resources/openapi.yaml
+..source branch.. master
+..source commit.. 5cb909fc7780bc708151bce0014939acba8b212a
+..collected.. 2026-12-10
+..license.. Apache-2.0
+..license uri.. https://github.com/swagger-api/swagger-petstore/blob/5cb909fc7780bc708151bce0014939acba8b212a/LICENSE
+..openapi version.. 3.0.4
+..api version.. 1.0.30-SNAPSHOT
+..sha256.. 65cfe2e8826c81db0eea34c51d18da3a305ae4840f1a778cd63b89d396efb687
+..size bytes.. 23165

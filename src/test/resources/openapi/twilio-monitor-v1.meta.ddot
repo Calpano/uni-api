@@ -1,0 +1,14 @@
+twilio-monitor-v1.yaml ..label.. Twilio - Monitor
+..source uri.. https://raw.githubusercontent.com/twilio/twilio-oai/67eef840d6932e4cb5f6f43db59cda2bbfcd82bf/spec/yaml/twilio_monitor_v1.yaml
+..source repository.. https://github.com/twilio/twilio-oai
+..source path.. spec/yaml/twilio_monitor_v1.yaml
+..source branch.. main
+..source commit.. 67eef840d6932e4cb5f6f43db59cda2bbfcd82bf
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/twilio/twilio-oai/blob/67eef840d6932e4cb5f6f43db59cda2bbfcd82bf/LICENSE
+..copyright.. Copyright (C) 2023, Twilio, Inc. <help@twilio.com>
+..openapi version.. 3.0.1
+..api version.. 1.0.0
+..sha256.. 91ca82770e3eee8e7df9866e77637baaa1dd84f44021a50798cfd06dd3342755
+..size bytes.. 36148

@@ -1,0 +1,14 @@
+sendgrid-mc-lists.yaml ..label.. Twilio SendGrid Marketing Campaigns Lists API
+..source uri.. https://raw.githubusercontent.com/twilio/sendgrid-oai/51a0dee5a218634f0775cdc589e3d728136674de/spec/yaml/tsg_mc_lists_v3.yaml
+..source repository.. https://github.com/twilio/sendgrid-oai
+..source path.. spec/yaml/tsg_mc_lists_v3.yaml
+..source branch.. main
+..source commit.. 51a0dee5a218634f0775cdc589e3d728136674de
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/twilio/sendgrid-oai/blob/51a0dee5a218634f0775cdc589e3d728136674de/LICENSE
+..copyright.. Copyright (c) 2024 Twilio
+..openapi version.. 3.1.0
+..api version.. 1.0.0
+..sha256.. 135a6af3d97efc3187abc3e7948970037d06145ebbd4fc71b7ff3fd1bdc3d7d8
+..size bytes.. 19286

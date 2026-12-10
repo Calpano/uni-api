@@ -97,7 +97,8 @@ Requires Java 21 and Maven.
 
 [source,bash]
 ----
-mvn test       # tests across all adapters and transports
+mvn test       # tests across all adapters and transports, plus a round trip
+               # through ~50 published OpenAPI specs
 mvn package
 ----
 
@@ -155,3 +156,8 @@ Auth schemes (`AuthBuilder`): `bearerAuth`, `apiKey`, `oauthAuth` + `oauthFlow`,
 
 Copyright 2026 IT-Beratung Dr. Max Völkel.
 Licensed under the link:LICENSE[Apache License, Version 2.0]; see also link:NOTICE[NOTICE].
+
+The test fixtures in `src/test/resources/openapi` are published OpenAPI documents from
+their vendors, each under its own license. The `.meta.ddot` file next to each fixture
+records, in https://ddot.it[ddot.it] syntax, where it was fetched from (commit-pinned URL),
+its license and copyright holder, and its SHA-256.

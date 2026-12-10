@@ -1,0 +1,14 @@
+twilio-lookups-v2.yaml ..label.. Twilio - Lookups
+..source uri.. https://raw.githubusercontent.com/twilio/twilio-oai/67eef840d6932e4cb5f6f43db59cda2bbfcd82bf/spec/yaml/twilio_lookups_v2.yaml
+..source repository.. https://github.com/twilio/twilio-oai
+..source path.. spec/yaml/twilio_lookups_v2.yaml
+..source branch.. main
+..source commit.. 67eef840d6932e4cb5f6f43db59cda2bbfcd82bf
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/twilio/twilio-oai/blob/67eef840d6932e4cb5f6f43db59cda2bbfcd82bf/LICENSE
+..copyright.. Copyright (C) 2023, Twilio, Inc. <help@twilio.com>
+..openapi version.. 3.0.1
+..api version.. 1.0.0
+..sha256.. 4e4bf95e9b250a0434be649a4bf2ee48213762a6ecd4d113710c036ca614e95e
+..size bytes.. 91620

@@ -1,0 +1,15 @@
+weaviate.json ..label.. Weaviate REST API
+..source uri.. https://raw.githubusercontent.com/weaviate/weaviate/494e485b141b98165dcc20b4fd8ec7bec9415f50/openapi-specs/schema.json
+..source repository.. https://github.com/weaviate/weaviate
+..source path.. openapi-specs/schema.json
+..source branch.. main
+..source commit.. 494e485b141b98165dcc20b4fd8ec7bec9415f50
+..collected.. 2026-12-10
+..license.. BSD-3-Clause
+..license uri.. https://github.com/weaviate/weaviate/blob/494e485b141b98165dcc20b4fd8ec7bec9415f50/LICENSE-BSD
+..copyright.. Copyright (c) 2020-2026, Weaviate B.V.
+..openapi version.. 2.0
+..api version.. 1.42.0-dev
+..sha256.. c128cc32e19579c24d9564801f118669ba372d2bcb631bb0872a6becfbd64f9e
+..size bytes.. 504236
+..note.. Outside the repository's wl/ directory, so BSD-3-Clause per its LICENSE file

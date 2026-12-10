@@ -1,0 +1,14 @@
+twilio-verify-v2.yaml ..label.. Twilio - Verify
+..source uri.. https://raw.githubusercontent.com/twilio/twilio-oai/67eef840d6932e4cb5f6f43db59cda2bbfcd82bf/spec/yaml/twilio_verify_v2.yaml
+..source repository.. https://github.com/twilio/twilio-oai
+..source path.. spec/yaml/twilio_verify_v2.yaml
+..source branch.. main
+..source commit.. 67eef840d6932e4cb5f6f43db59cda2bbfcd82bf
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/twilio/twilio-oai/blob/67eef840d6932e4cb5f6f43db59cda2bbfcd82bf/LICENSE
+..copyright.. Copyright (C) 2023, Twilio, Inc. <help@twilio.com>
+..openapi version.. 3.0.1
+..api version.. 1.0.0
+..sha256.. dd447c7a0aa8a61f8d656c8625312c4038e3b8405491c5fcc6f8f954ecdc825c
+..size bytes.. 400345

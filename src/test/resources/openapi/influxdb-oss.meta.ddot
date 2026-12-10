@@ -1,0 +1,14 @@
+influxdb-oss.yaml ..label.. InfluxDB OSS API Service
+..source uri.. https://raw.githubusercontent.com/influxdata/openapi/82f330bdc60a7d15de54519cfc5fe33642f075ae/contracts/oss.yml
+..source repository.. https://github.com/influxdata/openapi
+..source path.. contracts/oss.yml
+..source branch.. master
+..source commit.. 82f330bdc60a7d15de54519cfc5fe33642f075ae
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/influxdata/openapi/blob/82f330bdc60a7d15de54519cfc5fe33642f075ae/LICENSE
+..copyright.. Copyright (c) 2022 InfluxData
+..openapi version.. 3.0.0
+..api version.. 2.0.0
+..sha256.. 3ce41ed70b23bbe3a733e559571ab8a8de84f673828d4163788ee5c8d6c0be3e
+..size bytes.. 656102

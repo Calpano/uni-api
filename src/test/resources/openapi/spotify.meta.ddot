@@ -1,0 +1,15 @@
+spotify.yaml ..label.. Spotify Web API with fixes and improvements from sonallux
+..source uri.. https://raw.githubusercontent.com/sonallux/spotify-web-api/b8f4abf6ad02a849683e3e79e71be2ffcc8ebf84/fixed-spotify-open-api.yml
+..source repository.. https://github.com/sonallux/spotify-web-api
+..source path.. fixed-spotify-open-api.yml
+..source branch.. main
+..source commit.. b8f4abf6ad02a849683e3e79e71be2ffcc8ebf84
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/sonallux/spotify-web-api/blob/b8f4abf6ad02a849683e3e79e71be2ffcc8ebf84/LICENSE
+..copyright.. Copyright (c) 2020 sonallux
+..openapi version.. 3.0.3
+..api version.. 2026.5.31
+..sha256.. ddeb078a50208d94c4538bd891bec0c9e67c9f3406617a2d887f0a482a4501f4
+..size bytes.. 285947
+..note.. Unofficial: derived by sonallux from the Spotify Web API reference documentation

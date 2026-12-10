@@ -1,0 +1,14 @@
+twilio-accounts-v1.yaml ..label.. Twilio - Accounts
+..source uri.. https://raw.githubusercontent.com/twilio/twilio-oai/67eef840d6932e4cb5f6f43db59cda2bbfcd82bf/spec/yaml/twilio_accounts_v1.yaml
+..source repository.. https://github.com/twilio/twilio-oai
+..source path.. spec/yaml/twilio_accounts_v1.yaml
+..source branch.. main
+..source commit.. 67eef840d6932e4cb5f6f43db59cda2bbfcd82bf
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/twilio/twilio-oai/blob/67eef840d6932e4cb5f6f43db59cda2bbfcd82bf/LICENSE
+..copyright.. Copyright (C) 2023, Twilio, Inc. <help@twilio.com>
+..openapi version.. 3.0.1
+..api version.. 1.0.0
+..sha256.. a0544e13347c35db3976239a960b614c8883062151ef7039b2f98e9c001a92e7
+..size bytes.. 86186

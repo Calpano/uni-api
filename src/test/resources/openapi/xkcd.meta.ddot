@@ -1,0 +1,15 @@
+xkcd.yaml ..label.. XKCD
+..source uri.. https://raw.githubusercontent.com/APIs-guru/unofficial_openapi_specs/4c18c8f00279ffecb90c1439da0a1d8b8dc090b1/xkcd.com/1.0.0/openapi.yaml
+..source repository.. https://github.com/APIs-guru/unofficial_openapi_specs
+..source path.. xkcd.com/1.0.0/openapi.yaml
+..source branch.. master
+..source commit.. 4c18c8f00279ffecb90c1439da0a1d8b8dc090b1
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/APIs-guru/unofficial_openapi_specs/blob/4c18c8f00279ffecb90c1439da0a1d8b8dc090b1/LICENSE
+..copyright.. Copyright (c) 2016 Ivan Goncharov
+..openapi version.. 3.0.0
+..api version.. 1.0.0
+..sha256.. c80517599eaa4c3d08db421cf999312dc49aafc2ce3da82aed915ea0e44eb27b
+..size bytes.. 1356
+..note.. Unofficial: written by APIs.guru contributors

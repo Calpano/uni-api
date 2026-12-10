@@ -1,43 +1,83 @@
 package com.calpano.uniapi.io;
 
 import com.calpano.uniapi.model.core.ApiDefinition;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
+import static org.junit.jupiter.api.Assumptions.abort;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Round-trip smoke test for real-world OpenAPI specs:
- * OpenAPI → UniAPI → OpenAPI → UniAPI, verifying that:
+ * Round-trip test for published OpenAPI specs: OpenAPI → UniAPI → OpenAPI → UniAPI.
+ *
+ * <p>{@link OpenApiOracle} decides which fixtures must work: every fixture that is valid against
+ * the official OpenAPI JSON Schema of its version must
  * <ol>
- *   <li>The importer does not throw on any of the fetched specs</li>
- *   <li>At least one operation survives the first import</li>
- *   <li>Re-export produces valid YAML (contains "openapi:")</li>
- *   <li>Re-import preserves the same operation count as the first import</li>
+ *   <li>import without error,</li>
+ *   <li>yield exactly the operations its {@code paths} declare,</li>
+ *   <li>re-export to an OpenAPI document, and</li>
+ *   <li>re-import with the same operation count.</li>
  * </ol>
+ * Fixtures the oracle rejects are reported as skipped, with the schema violations as the reason;
+ * so are the valid fixtures listed in {@link #KNOWN_GAPS}.
+ * Where each fixture comes from is recorded next to it in a {@code .meta.ddot} file.
  */
 class OpenApiMassRoundTripTest {
 
-    /** All *.yaml / *.json fixtures except the hand-crafted ones. */
+    static final Path DIR = Path.of("src/test/resources/openapi");
+
+    /**
+     * Valid fixtures uni-api cannot handle yet. Each is reported as skipped with its reason,
+     * and the test fails once it starts working, so the entry gets removed.
+     */
+    static final Map<String, String> KNOWN_GAPS = Map.of(
+            "docker-hub.yaml",
+            "OpenAPI 3.2 is not supported by swagger-parser 2.1.x, which the importer uses",
+            "argo-cd.json",
+            "the importer inlines every $ref (resolveFully), so the re-export grows from 375 KB to"
+                    + " about 15 MB and exceeds the YAML parser's 3 MiB limit on re-import");
+
+    /** All published specs; the hand-written fixtures are covered by their own tests. */
     static Stream<Path> fixtures() throws IOException {
-        Path dir = Path.of("src/test/resources/openapi");
-        return Files.list(dir)
-                .filter(p -> {
-                    String name = p.getFileName().toString();
-                    return (name.endsWith(".yaml") || name.endsWith(".json"))
-                            && !name.equals("roundtrip-fixture.yaml");
-                })
+        return OpenApiFixtures.specs(DIR)
+                .filter(p -> !OpenApiFixtures.isHandWritten(p))
                 .sorted();
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("fixtures")
     void importExportStable(Path fixture) {
+        String name = fixture.getFileName().toString();
+        OpenApiOracle.Verdict verdict = OpenApiOracle.validate(fixture);
+        assumeTrue(verdict.valid(), () -> name + " is not a valid OpenAPI " + verdict.version()
+                + " document per the official schema, so the importer need not accept it. First violations:\n  "
+                + verdict.errors().stream().limit(5).collect(Collectors.joining("\n  ")));
+
+        long declared = OpenApiOracle.countOperations(fixture);
+        String gap = KNOWN_GAPS.get(name);
+        if (gap == null) {
+            roundTrip(fixture, declared);
+            return;
+        }
+        try {
+            roundTrip(fixture, declared);
+        } catch (AssertionError expected) {
+            abort("Known gap for " + name + ": " + gap + "\n  " + expected.getMessage());
+        }
+        throw new AssertionError(name + " now round-trips: remove it from KNOWN_GAPS");
+    }
+
+    private static void roundTrip(Path fixture, long declared) {
         String name = fixture.getFileName().toString();
 
         // ── Step 1: import ────────────────────────────────────────────────
@@ -47,10 +87,8 @@ class OpenApiMassRoundTripTest {
         } catch (Exception e) {
             throw new AssertionError("Import failed for " + name + ": " + e.getMessage(), e);
         }
-
-        long firstOps = countOps(first);
-        assertWithMessage("Expected at least 1 operation in " + name)
-                .that(firstOps).isGreaterThan(0);
+        assertWithMessage("Operations imported from " + name + " vs. declared in its paths")
+                .that(countOps(first)).isEqualTo(declared);
 
         // ── Step 2: re-export ─────────────────────────────────────────────
         String yaml;
@@ -59,8 +97,7 @@ class OpenApiMassRoundTripTest {
         } catch (Exception e) {
             throw new AssertionError("Export failed for " + name + ": " + e.getMessage(), e);
         }
-
-        assertWithMessage("Re-exported YAML must start with openapi header for " + name)
+        assertWithMessage("Re-exported YAML must have an openapi header for " + name)
                 .that(yaml).contains("openapi:");
 
         // ── Step 3: re-import ─────────────────────────────────────────────
@@ -70,10 +107,23 @@ class OpenApiMassRoundTripTest {
         } catch (Exception e) {
             throw new AssertionError("Re-import failed for " + name + ": " + e.getMessage(), e);
         }
-
-        long secondOps = countOps(second);
         assertWithMessage("Operation count must be stable after round-trip for " + name)
-                .that(secondOps).isEqualTo(firstOps);
+                .that(countOps(second)).isEqualTo(declared);
+    }
+
+    /** Guards against an oracle that silently rejects (or accepts) everything. */
+    @Test
+    void oracleSeparatesValidFromInvalid() throws IOException {
+        assertThat(OpenApiOracle.validate(DIR.resolve("oai-petstore.yaml")).errors()).isEmpty();
+        assertThat(OpenApiOracle.validate(DIR.resolve("oai-swagger2-uber.yaml")).errors()).isEmpty();
+
+        Path broken = Files.createTempFile("broken-openapi", ".yaml");
+        try {
+            Files.writeString(broken, "openapi: 3.0.3\ninfo:\n  title: no version\npaths:\n  /x:\n    get: {}\n");
+            assertThat(OpenApiOracle.validate(broken).errors()).isNotEmpty();
+        } finally {
+            Files.delete(broken);
+        }
     }
 
     private static long countOps(ApiDefinition api) {

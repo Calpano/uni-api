@@ -1,0 +1,11 @@
+oas-3.0-schema.json ..label.. Official JSON Schema for OpenAPI 3.0 documents
+..source uri.. https://spec.openapis.org/oas/3.0/schema/2024-10-18
+..source repository.. https://github.com/OAI/OpenAPI-Specification
+..collected.. 2026-12-10
+..license.. Apache-2.0
+..license uri.. https://github.com/OAI/OpenAPI-Specification/blob/4f86429f134f7e48b6351563549b4502fc69de52/LICENSE
+..copyright.. © 2025 OpenAPI Initiative ,, ..stated at.. https://spec.openapis.org/oas/
+..schema version.. 2024-10-18
+..sha256.. 2385f5bbb8c37878daae73baeabe7f34b2f022a4a8c049329ee61f71796f039c
+..size bytes.. 35755
+..note.. Used by the tests as an independent oracle for which fixtures are valid OpenAPI documents

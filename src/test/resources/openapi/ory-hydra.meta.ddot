@@ -1,0 +1,13 @@
+ory-hydra.json ..label.. Ory Hydra API
+..source uri.. https://raw.githubusercontent.com/ory/hydra/4174065ffb052799890f7480f5360a877a67ffc1/spec/api.json
+..source repository.. https://github.com/ory/hydra
+..source path.. spec/api.json
+..source branch.. master
+..source commit.. 4174065ffb052799890f7480f5360a877a67ffc1
+..collected.. 2026-12-10
+..license.. Apache-2.0
+..license uri.. https://github.com/ory/hydra/blob/4174065ffb052799890f7480f5360a877a67ffc1/LICENSE
+..openapi version.. 3.0.3
+..api version.. 
+..sha256.. 87a665c20e1edb7c942d4b5bbe3b918dbb3dde053c3c8bf746001d92ab6d41f4
+..size bytes.. 189711

@@ -1,0 +1,14 @@
+resend.yaml ..label.. Resend
+..source uri.. https://raw.githubusercontent.com/resend/resend-openapi/ff2b93c0bd135fdb6b7d10f39be4eb8559272da3/resend.yaml
+..source repository.. https://github.com/resend/resend-openapi
+..source path.. resend.yaml
+..source branch.. main
+..source commit.. ff2b93c0bd135fdb6b7d10f39be4eb8559272da3
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/resend/resend-openapi/blob/ff2b93c0bd135fdb6b7d10f39be4eb8559272da3/LICENSE
+..copyright.. Copyright 2026 Plus Five Five, Inc
+..openapi version.. 3.1.2
+..api version.. 1.5.1
+..sha256.. 71d41589cba554a6020c1d69b1cac3ceda1c042817fb410c4deea020f956f528
+..size bytes.. 383386

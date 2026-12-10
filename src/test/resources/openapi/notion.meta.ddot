@@ -1,0 +1,15 @@
+notion.json ..label.. Notion API
+..source uri.. https://raw.githubusercontent.com/makenotion/notion-mcp-server/cf16e5c20bfbfb98ecec1227f210ef0ae3abebe5/scripts/notion-openapi.json
+..source repository.. https://github.com/makenotion/notion-mcp-server
+..source path.. scripts/notion-openapi.json
+..source branch.. main
+..source commit.. cf16e5c20bfbfb98ecec1227f210ef0ae3abebe5
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/makenotion/notion-mcp-server/blob/cf16e5c20bfbfb98ecec1227f210ef0ae3abebe5/LICENSE
+..copyright.. Copyright (c) 2025 Notion Labs, Inc.
+..openapi version.. 3.1.0
+..api version.. 2.0.0
+..sha256.. d33548174dfc6ebad012fc73b1483532c7887d8c97fd6deb62d56c742e96baba
+..size bytes.. 85302
+..note.. Published by Notion in its MCP server repository

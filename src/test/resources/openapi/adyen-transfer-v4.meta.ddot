@@ -1,0 +1,14 @@
+adyen-transfer-v4.yaml ..label.. Transfers API
+..source uri.. https://raw.githubusercontent.com/Adyen/adyen-openapi/8970742dab9d439592e32d8f613cffc289b47028/yaml/TransferService-v4.yaml
+..source repository.. https://github.com/Adyen/adyen-openapi
+..source path.. yaml/TransferService-v4.yaml
+..source branch.. main
+..source commit.. 8970742dab9d439592e32d8f613cffc289b47028
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/Adyen/adyen-openapi/blob/8970742dab9d439592e32d8f613cffc289b47028/LICENSE
+..copyright.. Copyright (c) 2017 Adyen bv
+..openapi version.. 3.1.0
+..api version.. 4
+..sha256.. f23437dd23568292e0eee7c1420b2cda1d9d13aae430a39024140b04bee902d4
+..size bytes.. 222216

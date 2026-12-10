@@ -1,0 +1,14 @@
+docker-engine.yaml ..label.. Docker Engine API
+..source uri.. https://raw.githubusercontent.com/moby/moby/79882c46a6b504288b5f4123422209881a4c4fbd/api/swagger.yaml
+..source repository.. https://github.com/moby/moby
+..source path.. api/swagger.yaml
+..source branch.. master
+..source commit.. 79882c46a6b504288b5f4123422209881a4c4fbd
+..collected.. 2026-12-10
+..license.. Apache-2.0
+..license uri.. https://github.com/moby/moby/blob/79882c46a6b504288b5f4123422209881a4c4fbd/LICENSE
+..copyright.. Copyright 2013-2018 Docker, Inc.
+..openapi version.. 2.0
+..api version.. 1.57
+..sha256.. 14263c8a9287f14a961ae361d51711a769f5f7066452fad00d58f04af2ccee4b
+..size bytes.. 474920

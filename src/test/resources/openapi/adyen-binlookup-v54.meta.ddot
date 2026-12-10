@@ -1,0 +1,14 @@
+adyen-binlookup-v54.yaml ..label.. Adyen BinLookup API
+..source uri.. https://raw.githubusercontent.com/Adyen/adyen-openapi/8970742dab9d439592e32d8f613cffc289b47028/yaml/BinLookupService-v54.yaml
+..source repository.. https://github.com/Adyen/adyen-openapi
+..source path.. yaml/BinLookupService-v54.yaml
+..source branch.. main
+..source commit.. 8970742dab9d439592e32d8f613cffc289b47028
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/Adyen/adyen-openapi/blob/8970742dab9d439592e32d8f613cffc289b47028/LICENSE
+..copyright.. Copyright (c) 2017 Adyen bv
+..openapi version.. 3.1.0
+..api version.. 54
+..sha256.. 174908822a6e58cb77c2447b2562b67bf6ba7aadd6edd636e488515044c5a562
+..size bytes.. 29876

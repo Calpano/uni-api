@@ -1,0 +1,14 @@
+adyen-recurring-v68.yaml ..label.. Adyen Recurring API
+..source uri.. https://raw.githubusercontent.com/Adyen/adyen-openapi/8970742dab9d439592e32d8f613cffc289b47028/yaml/RecurringService-v68.yaml
+..source repository.. https://github.com/Adyen/adyen-openapi
+..source path.. yaml/RecurringService-v68.yaml
+..source branch.. main
+..source commit.. 8970742dab9d439592e32d8f613cffc289b47028
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/Adyen/adyen-openapi/blob/8970742dab9d439592e32d8f613cffc289b47028/LICENSE
+..copyright.. Copyright (c) 2017 Adyen bv
+..openapi version.. 3.1.0
+..api version.. 68
+..sha256.. 2666bb323bb614e033c5ac0665afb4cfe1fe818647b36c05d8c1a0e516c22c8c
+..size bytes.. 47084

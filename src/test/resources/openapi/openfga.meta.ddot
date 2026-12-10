@@ -1,0 +1,14 @@
+openfga.json ..label.. OpenFGA
+..source uri.. https://raw.githubusercontent.com/openfga/api/c0650ce2169bcb39a72d73841fb531c200e32248/docs/openapiv2/apidocs.swagger.json
+..source repository.. https://github.com/openfga/api
+..source path.. docs/openapiv2/apidocs.swagger.json
+..source branch.. main
+..source commit.. c0650ce2169bcb39a72d73841fb531c200e32248
+..collected.. 2026-12-10
+..license.. Apache-2.0
+..license uri.. https://github.com/openfga/api/blob/c0650ce2169bcb39a72d73841fb531c200e32248/LICENSE
+..copyright.. Copyright 2022 Okta, Inc.
+..openapi version.. 2.0
+..api version.. 1.x
+..sha256.. 02c5dd16d01e53566d7f2d9910b13dd342c4488d974e068fb7d1270bf1791f28
+..size bytes.. 149349

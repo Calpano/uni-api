@@ -1,0 +1,14 @@
+docker-hub.yaml ..label.. Docker HUB API
+..source uri.. https://raw.githubusercontent.com/docker/docs/e2379abe8f767e568ec240e0b796449951cd02f5/content/reference/api/hub/latest.yaml
+..source repository.. https://github.com/docker/docs
+..source path.. content/reference/api/hub/latest.yaml
+..source branch.. main
+..source commit.. e2379abe8f767e568ec240e0b796449951cd02f5
+..collected.. 2026-12-10
+..license.. Apache-2.0
+..license uri.. https://github.com/docker/docs/blob/e2379abe8f767e568ec240e0b796449951cd02f5/LICENSE
+..copyright.. Copyright 2016 Docker, Inc.
+..openapi version.. 3.2.0
+..api version.. 2-beta
+..sha256.. 7c280db399f81e7eaaf40c86b7cdfd9317c819b7589353e3a26e78d6a5a8d373
+..size bytes.. 175089

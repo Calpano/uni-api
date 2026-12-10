@@ -1,0 +1,14 @@
+twilio-events-v1.yaml ..label.. Twilio - Events
+..source uri.. https://raw.githubusercontent.com/twilio/twilio-oai/67eef840d6932e4cb5f6f43db59cda2bbfcd82bf/spec/yaml/twilio_events_v1.yaml
+..source repository.. https://github.com/twilio/twilio-oai
+..source path.. spec/yaml/twilio_events_v1.yaml
+..source branch.. main
+..source commit.. 67eef840d6932e4cb5f6f43db59cda2bbfcd82bf
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/twilio/twilio-oai/blob/67eef840d6932e4cb5f6f43db59cda2bbfcd82bf/LICENSE
+..copyright.. Copyright (C) 2023, Twilio, Inc. <help@twilio.com>
+..openapi version.. 3.0.1
+..api version.. 1.0.0
+..sha256.. e3fe6148499e174cbf13cfa3113c6c2b606f91b288d857234ec3092803e1142e
+..size bytes.. 99346

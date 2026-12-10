@@ -1,0 +1,14 @@
+xero-identity.yaml ..label.. Xero OAuth 2 Identity Service API
+..source uri.. https://raw.githubusercontent.com/XeroAPI/Xero-OpenAPI/154bf85f474d233d4d65d224690774e5e2504b95/xero-identity.yaml
+..source repository.. https://github.com/XeroAPI/Xero-OpenAPI
+..source path.. xero-identity.yaml
+..source branch.. master
+..source commit.. 154bf85f474d233d4d65d224690774e5e2504b95
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/XeroAPI/Xero-OpenAPI/blob/154bf85f474d233d4d65d224690774e5e2504b95/LICENSE
+..copyright.. Copyright (c) 2017 Xero Developer API
+..openapi version.. 3.0.0
+..api version.. 21.0.0
+..sha256.. 3d19481febfc55c534a09c44e68943a449c51bbf278be7105432e2b3c8e8b38f
+..size bytes.. 5329

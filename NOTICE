@@ -2,3 +2,8 @@ uni-api
 Copyright 2026 IT-Beratung Dr. Max Völkel
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The OpenAPI documents and JSON Schemas under src/test/resources are third-party
+test fixtures, used only by the tests and not part of the built artifact. Each
+file is distributed under its own license, which is recorded, together with its
+source and copyright holder, in the .meta.ddot file next to it.

@@ -1,0 +1,15 @@
+oai-api-with-examples.yaml ..label.. Simple API overview
+..source uri.. https://raw.githubusercontent.com/OAI/learn.openapis.org/e2a7747e4483544babff9210c1ac98e8ff667fae/examples/v3.0/api-with-examples.yaml
+..source repository.. https://github.com/OAI/learn.openapis.org
+..source path.. examples/v3.0/api-with-examples.yaml
+..source branch.. main
+..source commit.. e2a7747e4483544babff9210c1ac98e8ff667fae
+..collected.. 2026-12-10
+..license.. CC-BY-4.0
+..license uri.. https://github.com/OAI/learn.openapis.org/blob/e2a7747e4483544babff9210c1ac98e8ff667fae/LICENSE
+..copyright.. © 2026 OpenAPI Initiative ,, ..stated at.. https://learn.openapis.org/
+..openapi version.. 3.0.0
+..api version.. 2.0.0
+..sha256.. 2b8d39097f8d0800b3d9b94f784348ea6d046a82c2b78e83b737874c938e63b9
+..size bytes.. 6907
+..note.. Example from the OpenAPI Initiative's learn.openapis.org site

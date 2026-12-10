@@ -1,0 +1,6 @@
+petstore.yaml ..label.. Hand-written test fixture of this project
+..license.. Apache-2.0
+..license uri.. ../../../../LICENSE
+..copyright.. Copyright 2026 IT-Beratung Dr. Max Völkel
+..openapi version.. 3.0.3
+..note.. Written for uni-api's own tests; not fetched from anywhere

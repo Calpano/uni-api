@@ -1,0 +1,14 @@
+sendgrid-api-keys.yaml ..label.. Twilio SendGrid API Keys API
+..source uri.. https://raw.githubusercontent.com/twilio/sendgrid-oai/51a0dee5a218634f0775cdc589e3d728136674de/spec/yaml/tsg_api_keys_v3.yaml
+..source repository.. https://github.com/twilio/sendgrid-oai
+..source path.. spec/yaml/tsg_api_keys_v3.yaml
+..source branch.. main
+..source commit.. 51a0dee5a218634f0775cdc589e3d728136674de
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/twilio/sendgrid-oai/blob/51a0dee5a218634f0775cdc589e3d728136674de/LICENSE
+..copyright.. Copyright (c) 2024 Twilio
+..openapi version.. 3.1.0
+..api version.. 1.0.0
+..sha256.. 78679fdb083b3c489b794aa127872a8f071d1a2d483e0ccb1361171dbcde914b
+..size bytes.. 17820

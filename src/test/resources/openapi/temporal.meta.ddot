@@ -1,0 +1,14 @@
+temporal.yaml ..label.. 
+..source uri.. https://raw.githubusercontent.com/temporalio/api/4b175202ebc5fd7882357cabc3c078bd1ddf08a4/openapi/openapiv3.yaml
+..source repository.. https://github.com/temporalio/api
+..source path.. openapi/openapiv3.yaml
+..source branch.. main
+..source commit.. 4b175202ebc5fd7882357cabc3c078bd1ddf08a4
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/temporalio/api/blob/4b175202ebc5fd7882357cabc3c078bd1ddf08a4/LICENSE
+..copyright.. Copyright (c) 2025 Temporal Technologies Inc.  All rights reserved.
+..openapi version.. 3.0.3
+..api version.. 0.0.1
+..sha256.. 15dc6de0242a52b2aaa32d94fc769eecef7b83eb942e503e1fff313544bb0323
+..size bytes.. 883486

@@ -1,0 +1,14 @@
+svix.json ..label.. Svix API
+..source uri.. https://raw.githubusercontent.com/svix/svix-webhooks/9cd1e99abed61ae76815da593132dcf1b5cbee40/server/openapi.json
+..source repository.. https://github.com/svix/svix-webhooks
+..source path.. server/openapi.json
+..source branch.. main
+..source commit.. 9cd1e99abed61ae76815da593132dcf1b5cbee40
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/svix/svix-webhooks/blob/9cd1e99abed61ae76815da593132dcf1b5cbee40/LICENSE
+..copyright.. Copyright (c) 2021 Svix (https://www.svix.com)
+..openapi version.. 3.1.0
+..api version.. 1.1.1
+..sha256.. e974d3128c23e25e2a3326c75a21279ee32b4e5f05eb696d57daa8ed7e26793e
+..size bytes.. 304838

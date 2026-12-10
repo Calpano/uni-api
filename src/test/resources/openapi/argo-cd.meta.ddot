@@ -1,0 +1,14 @@
+argo-cd.json ..label.. Consolidate Services
+..source uri.. https://raw.githubusercontent.com/argoproj/argo-cd/c6c16e52363b4a0e7684a1653f0f8cac6041d983/assets/swagger.json
+..source repository.. https://github.com/argoproj/argo-cd
+..source path.. assets/swagger.json
+..source branch.. master
+..source commit.. c6c16e52363b4a0e7684a1653f0f8cac6041d983
+..collected.. 2026-12-10
+..license.. Apache-2.0
+..license uri.. https://github.com/argoproj/argo-cd/blob/c6c16e52363b4a0e7684a1653f0f8cac6041d983/LICENSE
+..copyright.. Copyright 2017-2018 The Argo Authors
+..openapi version.. 2.0
+..api version.. version not set
+..sha256.. 8ee3f29721ef188ab89b7949ba6f7353263f677a05de74442cf774ce25da1c67
+..size bytes.. 374900

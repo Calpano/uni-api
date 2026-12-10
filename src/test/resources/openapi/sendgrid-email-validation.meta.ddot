@@ -1,0 +1,14 @@
+sendgrid-email-validation.yaml ..label.. Twilio SendGrid Email Address Validation API
+..source uri.. https://raw.githubusercontent.com/twilio/sendgrid-oai/51a0dee5a218634f0775cdc589e3d728136674de/spec/yaml/tsg_email_validation_v3.yaml
+..source repository.. https://github.com/twilio/sendgrid-oai
+..source path.. spec/yaml/tsg_email_validation_v3.yaml
+..source branch.. main
+..source commit.. 51a0dee5a218634f0775cdc589e3d728136674de
+..collected.. 2026-12-10
+..license.. MIT
+..license uri.. https://github.com/twilio/sendgrid-oai/blob/51a0dee5a218634f0775cdc589e3d728136674de/LICENSE
+..copyright.. Copyright (c) 2024 Twilio
+..openapi version.. 3.1.0
+..api version.. 1.0.0
+..sha256.. f700a5f228b012f8d9700275718fdce0fe6e3d1689bbeb7db29037e945afe7fa
+..size bytes.. 19972

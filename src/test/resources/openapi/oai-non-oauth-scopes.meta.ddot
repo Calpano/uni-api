@@ -1,0 +1,15 @@
+oai-non-oauth-scopes.yaml ..label.. Non-oAuth Scopes example
+..source uri.. https://raw.githubusercontent.com/OAI/learn.openapis.org/e2a7747e4483544babff9210c1ac98e8ff667fae/examples/v3.1/non-oauth-scopes.yaml
+..source repository.. https://github.com/OAI/learn.openapis.org
+..source path.. examples/v3.1/non-oauth-scopes.yaml
+..source branch.. main
+..source commit.. e2a7747e4483544babff9210c1ac98e8ff667fae
+..collected.. 2026-12-10
+..license.. CC-BY-4.0
+..license uri.. https://github.com/OAI/learn.openapis.org/blob/e2a7747e4483544babff9210c1ac98e8ff667fae/LICENSE
+..copyright.. © 2026 OpenAPI Initiative ,, ..stated at.. https://learn.openapis.org/
+..openapi version.. 3.1.0
+..api version.. 1.0.0
+..sha256.. f51b1e1e8abda7bfc790f6e9fbddf36c24353576d3bf7cd2e33e0670e965b177
+..size bytes.. 379
+..note.. Example from the OpenAPI Initiative's learn.openapis.org site

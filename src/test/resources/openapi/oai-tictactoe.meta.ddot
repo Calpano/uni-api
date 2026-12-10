@@ -1,0 +1,15 @@
+oai-tictactoe.yaml ..label.. Tic Tac Toe
+..source uri.. https://raw.githubusercontent.com/OAI/learn.openapis.org/e2a7747e4483544babff9210c1ac98e8ff667fae/examples/v3.1/tictactoe.yaml
+..source repository.. https://github.com/OAI/learn.openapis.org
+..source path.. examples/v3.1/tictactoe.yaml
+..source branch.. main
+..source commit.. e2a7747e4483544babff9210c1ac98e8ff667fae
+..collected.. 2026-12-10
+..license.. CC-BY-4.0
+..license uri.. https://github.com/OAI/learn.openapis.org/blob/e2a7747e4483544babff9210c1ac98e8ff667fae/LICENSE
+..copyright.. © 2026 OpenAPI Initiative ,, ..stated at.. https://learn.openapis.org/
+..openapi version.. 3.1.0
+..api version.. 1.0.0
+..sha256.. 772a199c00079409660f84ef7746f3f5f6cb3250945732bedd3529ff913d85d3
+..size bytes.. 6753
+..note.. Example from the OpenAPI Initiative's learn.openapis.org site
