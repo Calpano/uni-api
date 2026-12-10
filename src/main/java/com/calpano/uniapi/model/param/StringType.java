@@ -13,4 +13,6 @@ public non-sealed interface StringType extends ScalarType {
     /** Semantic format hint: "date", "date-time", "email", "uri", "uuid". */
     @Nullable String format();
     List<String> enumValues();
+
+    @Override StringType withDescription(@Nullable String description);
 }

@@ -47,6 +47,14 @@ public interface ApiDefinition {
      * @throws IllegalArgumentException for a reference to an unknown name, or a chain of references
      *                                  that loops back without reaching a type
      */
+    /**
+     * The description of a type: its own, which for a {@link TypeRef} is the one next to the reference,
+     * else that of the type it resolves to; {@code null} when neither has one.
+     */
+    default @Nullable String descriptionOf(ParameterType type) {
+        return type.description() != null ? type.description() : resolve(type).description();
+    }
+
     default ParameterType resolve(ParameterType type) {
         Set<String> seen = new HashSet<>();
         ParameterType t = type;

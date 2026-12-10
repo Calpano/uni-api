@@ -134,8 +134,8 @@ public class UniApiCliRunner {
                             .type(String.class)
                             .paramLabel("<file|->")
                             .setter(buildStreamSetter(argsMap, single.name()));
-                    String desc = single.description() != null ? single.description()
-                            : "Path to input file, or - to read from stdin";
+                    String desc = (single.description() != null ? single.description() : def.descriptionOf(single.type()));
+                    if (desc == null) desc = "Path to input file, or - to read from stdin";
                     builder.description(desc);
                     subSpec.add(builder.build());
                 } else {
@@ -148,7 +148,8 @@ public class UniApiCliRunner {
                                     ? buildPasswordSetter(argsMap, single.name())
                                     : buildSetter(argsMap, single.name()));
                     if (single.shortAlias() != null) builder.names("--" + single.name(), "-" + single.shortAlias());
-                    if (single.description() != null) builder.description(single.description());
+                    String desc = (single.description() != null ? single.description() : def.descriptionOf(single.type()));
+                    if (desc != null) builder.description(desc);
                     if (type instanceof StringType st && !st.enumValues().isEmpty()) {
                         builder.completionCandidates(st.enumValues());
                     }
@@ -164,7 +165,8 @@ public class UniApiCliRunner {
                         .getter(buildListGetter(argsMap, listParam.name()))
                         .setter(buildListSetter(argsMap, listParam.name()));
                 if (listParam.shortAlias() != null) builder.names("--" + listParam.name(), "-" + listParam.shortAlias());
-                if (listParam.description() != null) builder.description(listParam.description());
+                String desc = (listParam.description() != null ? listParam.description() : def.descriptionOf(listParam.itemType()));
+                if (desc != null) builder.description(desc);
                 if (itemType instanceof StringType st && !st.enumValues().isEmpty()) {
                     builder.completionCandidates(st.enumValues());
                 }
@@ -179,7 +181,8 @@ public class UniApiCliRunner {
                             .index(String.valueOf(positional.index()))
                             .type(String.class)
                             .setter(buildStreamSetter(argsMap, key));
-                    if (positional.description() != null) builder.description(positional.description());
+                    String desc = (positional.description() != null ? positional.description() : def.descriptionOf(positional.type()));
+                    if (desc != null) builder.description(desc);
                     subSpec.add(builder.build());
                 } else {
                     PositionalParamSpec.Builder builder = PositionalParamSpec.builder()
@@ -187,7 +190,8 @@ public class UniApiCliRunner {
                             .index(String.valueOf(positional.index()))
                             .type(String.class)
                             .setter(buildSetter(argsMap, key));
-                    if (positional.description() != null) builder.description(positional.description());
+                    String desc = (positional.description() != null ? positional.description() : def.descriptionOf(positional.type()));
+                    if (desc != null) builder.description(desc);
                     subSpec.add(builder.build());
                 }
             }

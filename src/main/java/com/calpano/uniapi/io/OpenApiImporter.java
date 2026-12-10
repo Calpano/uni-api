@@ -60,29 +60,28 @@ public class OpenApiImporter {
             throw new UncheckedIOException("Cannot read OpenAPI spec " + path, e);
         }
         if (isOpenApi32(content)) return convert(requireParsed(parseAs31(content, location)));
-        return convert(requireParsed(new OpenAPIParser().readLocation(location, null, resolveOptions())));
+        return convert(requireParsed(new OpenAPIParser().readLocation(location, null, parseOptions(content))));
     }
 
     /** Parses an OpenAPI document from a URL string, resolving all {@code $ref}s. */
     public static ApiDefinition fromUrl(String url) {
-        SwaggerParseResult result = new OpenAPIParser().readLocation(url, null, resolveOptions());
-        if (result.getOpenAPI() == null) {
-            // swagger-parser rejects 3.2; only then fetch the text to see whether that is why
-            String content;
-            try {
-                content = RemoteUrl.urlToString(url, null);
-            } catch (Exception e) {
-                return convert(requireParsed(result));
-            }
-            if (isOpenApi32(content)) result = parseAs31(content, url);
+        // The text decides how to parse (3.2, external refs); the parser fetches it again itself,
+        // so that it resolves relative $refs against the url
+        String content;
+        try {
+            content = RemoteUrl.urlToString(url, null);
+        } catch (Exception e) {
+            content = null;
         }
-        return convert(requireParsed(result));
+        if (content != null && isOpenApi32(content)) return convert(requireParsed(parseAs31(content, url)));
+        ParseOptions opts = content != null ? parseOptions(content) : parseOptions(true);
+        return convert(requireParsed(new OpenAPIParser().readLocation(url, null, opts)));
     }
 
     /** Parses an OpenAPI document from a raw YAML/JSON string, resolving all {@code $ref}s. */
     public static ApiDefinition fromString(String content) {
         if (isOpenApi32(content)) return convert(requireParsed(parseAs31(content, null)));
-        return convert(requireParsed(new OpenAPIParser().readContents(content, null, resolveOptions())));
+        return convert(requireParsed(new OpenAPIParser().readContents(content, null, parseOptions(content))));
     }
 
     // ── OpenAPI 3.2 shim ──────────────────────────────────────────────────────
@@ -113,7 +112,7 @@ public class OpenApiImporter {
         Matcher m = versionMatcher(content);
         if (!m.find()) throw new IllegalArgumentException("Not an OpenAPI 3.2 document");
         String as31 = content.substring(0, m.start(1)) + OAS_31 + content.substring(m.end(1));
-        return new OpenAPIV3Parser().readContents(as31, null, resolveOptions(), location);
+        return new OpenAPIV3Parser().readContents(as31, null, parseOptions(content), location);
     }
 
     // ── Core conversion ───────────────────────────────────────────────────────
@@ -505,8 +504,15 @@ public class OpenApiImporter {
     // ── Schema → ParameterType ────────────────────────────────────────────────
 
     @SuppressWarnings({"rawtypes"})
+    /** The schema's type, with the schema's {@code description}, also one next to a {@code $ref} or an {@code allOf}. */
     private static ParameterType schemaToType(Ctx ctx, Schema<?> schema) {
         if (schema == null) return ParamBuilder.stringType().build();
+        ParameterType type = schemaToBareType(ctx, schema);
+        String description = schema.getDescription();
+        return description != null && !description.isBlank() ? type.withDescription(description) : type;
+    }
+
+    private static ParameterType schemaToBareType(Ctx ctx, Schema<?> schema) {
 
         // A reference to a named schema stays a reference
         if (schema.get$ref() != null) {
@@ -624,10 +630,30 @@ public class OpenApiImporter {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    private static ParseOptions resolveOptions() {
+    /**
+     * A {@code $ref} to anything but {@code #…} in this document: another file or a URL. Only then does
+     * the parser have to resolve references; this document's own ones are followed by {@link Ctx}.
+     */
+    private static final Pattern EXTERNAL_REF =
+            Pattern.compile("[\"']?\\$ref[\"']?[ \\t]*:[ \\t]*[\"']?(?!#)[^\\s\"'#]");
+
+    static boolean hasExternalRefs(String content) {
+        return EXTERNAL_REF.matcher(content).find();
+    }
+
+    private static ParseOptions parseOptions(String content) {
+        return parseOptions(hasExternalRefs(content));
+    }
+
+    /**
+     * Keeps internal {@code $ref}s: schema refs become TypeRefs, the others are followed by {@link Ctx}.
+     * The parser resolves only when it must, for external refs: its OpenAPI 3.1 resolver replaces a
+     * {@code $ref} that has a sibling such as {@code description} with an inline copy of the target,
+     * so a named schema would be copied into every place that describes its use.
+     */
+    private static ParseOptions parseOptions(boolean resolveExternalRefs) {
         ParseOptions opts = new ParseOptions();
-        opts.setResolve(true);
-        // Keep internal $refs: schema refs become TypeRefs, the others are followed by Ctx
+        opts.setResolve(resolveExternalRefs);
         opts.setResolveFully(false);
         return opts;
     }

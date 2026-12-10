@@ -66,7 +66,15 @@ final class OpenApiOracle {
     }
 
     static Verdict validate(Path file) {
-        JsonNode doc = read(file);
+        return validate(read(file));
+    }
+
+    /** Validates an OpenAPI document given as YAML (or JSON, which is YAML too). */
+    static Verdict validateYaml(String yaml) {
+        return validate(YAML.readTree(yaml));
+    }
+
+    static Verdict validate(JsonNode doc) {
         String version = majorMinor(doc);
         Schema schema = SCHEMAS.computeIfAbsent(version, OpenApiOracle::loadSchema);
         List<String> errors = schema.validate(doc).stream().map(Error::toString).toList();

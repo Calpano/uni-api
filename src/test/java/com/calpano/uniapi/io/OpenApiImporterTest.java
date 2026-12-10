@@ -233,7 +233,9 @@ class OpenApiImporterTest {
                     Pet: { type: object, required: [name], properties: { name: { type: string } } }
                 """);
         ObjectType result = (ObjectType) def.resolve(def.operations().get(0).result().type());
-        assertThat(result.properties().get("pet")).isEqualTo(com.calpano.uniapi.model.ParamBuilder.typeRef("Pet"));
+        // still a reference, and it keeps the description written next to it
+        assertThat(result.properties().get("pet"))
+                .isEqualTo(com.calpano.uniapi.model.ParamBuilder.typeRef("Pet").withDescription("the pet"));
         ObjectType dog = (ObjectType) result.properties().get("dog");
         assertThat(dog.properties().keySet()).containsExactly("name", "bark");
         assertThat(dog.required()).containsExactly("name");

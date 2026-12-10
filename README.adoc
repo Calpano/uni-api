@@ -157,9 +157,10 @@ Named types: register a type once and refer to it anywhere, including from insid
 [source,java]
 ----
 api("shop", "1.0")
-    .type("Pet", objectType()
-        .property("name", stringType().build())
+    .type("Pet", objectType().description("An animal in the shop")
+        .property("name", stringType().description("What it answers to").build())
         .property("friends", arrayType(typeRef("Pet")).build())
+        .property("best", typeRef("Pet").withDescription("Its favourite"))
         .build())
     .operation(operation("getPet").result(result(typeRef("Pet")).build()).build())
     .build();
@@ -168,6 +169,11 @@ api("shop", "1.0")
 Named types map to `components/schemas` and `$ref` in OpenAPI.
 The importer keeps each `$ref` as a `typeRef`, so an imported spec re-exports at its original size.
 Adapters that need the structure behind a reference call `ApiDefinition.resolve(type)`.
+Any type can carry a description, also a reference; MCP and the CLI show it when the parameter
+has none of its own.
+
+OpenAPI export and the live spec at `/openapi.json` are OpenAPI 3.1.1. Import reads Swagger 2.0
+and OpenAPI 3.0, 3.1 and 3.2.
 
 == License
 

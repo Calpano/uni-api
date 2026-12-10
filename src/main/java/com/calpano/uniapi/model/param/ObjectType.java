@@ -1,4 +1,6 @@
 package com.calpano.uniapi.model.param;
+
+import org.jspecify.annotations.Nullable;
 import java.util.List;
 import java.util.Map;
 /**
@@ -10,4 +12,6 @@ public non-sealed interface ObjectType extends CompositeType {
     Map<String, ParameterType> properties();
     List<String> required();
     boolean additionalProperties();
+
+    @Override ObjectType withDescription(@Nullable String description);
 }

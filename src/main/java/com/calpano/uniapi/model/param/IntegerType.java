@@ -9,4 +9,6 @@ public non-sealed interface IntegerType extends ScalarType {
     @Nullable Long minValue();
     @Nullable Long maxValue();
     List<Long> enumValues();
+
+    @Override IntegerType withDescription(@Nullable String description);
 }

@@ -230,6 +230,15 @@ class OpenApiRoundTripTest {
         }
 
         @Test
+        @DisplayName("Schema descriptions: Order.description survives import and re-export")
+        void schemaDescriptions() {
+            Operation getOrder = findUniOp(uniApi, "getOrder");
+            assertThat(uniApi.descriptionOf(getOrder.result().type())).isEqualTo("An order record");
+            assertThat(reExported.getComponents().getSchemas().get("Order").getDescription())
+                    .isEqualTo("An order record");
+        }
+
+        @Test
         @DisplayName("Named schemas: components/schemas become named types, $refs become TypeRefs, and back")
         void namedSchemas() {
             assertThat(uniApi.types().keySet()).containsAtLeast("Order", "NewOrder");
@@ -350,19 +359,6 @@ class OpenApiRoundTripTest {
                     .containsAtLeast("text/csv", "application/xml");
             // But in the UniAPI model there is no per-content-type schema — only one ParameterType
             // for the whole result. The distinction between JSON array schema vs CSV string is lost.
-        }
-
-        @Test
-        @DisplayName("LOST: schema descriptions — Order.description is not imported")
-        void schemaDescriptionsLost() {
-            // The Order schema has description: "An order record" but ParameterType has no description field.
-            Operation getOrder = findUniOp(uniApi, "getOrder");
-            ObjectType order = (ObjectType) uniApi.resolve(getOrder.result().type());
-            // No way to retrieve the schema description from ParameterType — it doesn't exist
-            boolean hasDescriptionField = java.util.Arrays.stream(order.getClass().getDeclaredFields())
-                    .anyMatch(f -> "description".equals(f.getName()));
-            assertWithMessage("ParameterType carries no description field (by design)")
-                    .that(hasDescriptionField).isFalse();
         }
 
         @Test

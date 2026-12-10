@@ -94,6 +94,11 @@ class OpenApiMassRoundTripTest {
         }
         assertWithMessage("Re-exported YAML must have an openapi header for " + name)
                 .that(yaml).contains("openapi:");
+        OpenApiOracle.Verdict exported = OpenApiOracle.validateYaml(yaml);
+        assertWithMessage("Re-export of " + name + " is an OpenAPI " + OpenApiExporter.OPENAPI_VERSION
+                + " document, valid per the official schema")
+                .that(exported.errors().stream().limit(5).toList()).isEmpty();
+        assertThat(exported.version()).isEqualTo("3.1");
         long sourceSize = fixture.toFile().length();
         assertWithMessage("Re-export of " + name + " must not blow up: shared schemas stay $refs")
                 .that((long) yaml.length()).isAtMost(2 * sourceSize + 4096);

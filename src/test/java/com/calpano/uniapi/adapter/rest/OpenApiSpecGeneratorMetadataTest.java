@@ -32,8 +32,8 @@ class OpenApiSpecGeneratorMetadataTest {
         Map<String, Object> info = (Map<String, Object>) new OpenApiSpecGenerator().generate(DEF, "http://localhost:8080").get("info");
         assertThat(info.get("description")).isEqualTo("An API");
         assertThat(info.get("contact")).isEqualTo(Map.of("name", "Team", "email", "team@example.com"));
-        assertThat(info.get("license")).isEqualTo(
-                Map.of("name", "Apache 2.0", "url", "https://www.apache.org/licenses/LICENSE-2.0"));
+        // identifier and url are mutually exclusive in OpenAPI 3.1: the identifier wins
+        assertThat(info.get("license")).isEqualTo(Map.of("name", "Apache 2.0", "identifier", "Apache-2.0"));
     }
 
     @Test

@@ -41,6 +41,7 @@ public class ParamBuilder {
     // ── Type builders ─────────────────────────────────────────────────────────
 
     public static class StringTypeBuilder {
+        protected @Nullable String description = null;
         protected @Nullable Integer minLength  = null;
         protected @Nullable Integer maxLength  = null;
         protected @Nullable String  pattern    = null;
@@ -52,19 +53,25 @@ public class ParamBuilder {
         public StringTypeBuilder pattern(String v)       { pattern    = v; return this; }
         public StringTypeBuilder format(String v)        { format     = v; return this; }
         public StringTypeBuilder enumValues(String... v) { enumValues = List.of(v); return this; }
+        /** What a value of this type means; see {@link ParameterType#description()}. */
+        public StringTypeBuilder description(String v) { description = v; return this; }
         public StringType build() {
-            return new StringTypeImpl(minLength, maxLength, pattern, format, List.copyOf(enumValues));
+            return new StringTypeImpl(minLength, maxLength, pattern, format, List.copyOf(enumValues), description);
         }
     }
 
     public static final class SecretTypeBuilder {
+        private @Nullable String description = null;
         private List<SecretDelivery> delivery = new ArrayList<>();
 
         public SecretTypeBuilder delivery(SecretDelivery... v) { delivery = List.of(v); return this; }
-        public SecretType build() { return new SecretTypeImpl(List.copyOf(delivery)); }
+        /** What a value of this type means; see {@link ParameterType#description()}. */
+        public SecretTypeBuilder description(String v) { description = v; return this; }
+        public SecretType build() { return new SecretTypeImpl(List.copyOf(delivery), description); }
     }
 
     public static final class NumberTypeBuilder {
+        private @Nullable String description = null;
         private @Nullable Double minValue  = null;
         private @Nullable Double maxValue  = null;
         private List<Double>     enumValues = new ArrayList<>();
@@ -72,10 +79,13 @@ public class ParamBuilder {
         public NumberTypeBuilder minValue(double v)       { minValue  = v; return this; }
         public NumberTypeBuilder maxValue(double v)       { maxValue  = v; return this; }
         public NumberTypeBuilder enumValues(Double... v)  { enumValues = List.of(v); return this; }
-        public NumberType build() { return new NumberTypeImpl(minValue, maxValue, List.copyOf(enumValues)); }
+        /** What a value of this type means; see {@link ParameterType#description()}. */
+        public NumberTypeBuilder description(String v) { description = v; return this; }
+        public NumberType build() { return new NumberTypeImpl(minValue, maxValue, List.copyOf(enumValues), description); }
     }
 
     public static final class IntegerTypeBuilder {
+        private @Nullable String description = null;
         private @Nullable Long minValue  = null;
         private @Nullable Long maxValue  = null;
         private List<Long>     enumValues = new ArrayList<>();
@@ -83,10 +93,13 @@ public class ParamBuilder {
         public IntegerTypeBuilder minValue(long v)       { minValue  = v; return this; }
         public IntegerTypeBuilder maxValue(long v)       { maxValue  = v; return this; }
         public IntegerTypeBuilder enumValues(Long... v)  { enumValues = List.of(v); return this; }
-        public IntegerType build() { return new IntegerTypeImpl(minValue, maxValue, List.copyOf(enumValues)); }
+        /** What a value of this type means; see {@link ParameterType#description()}. */
+        public IntegerTypeBuilder description(String v) { description = v; return this; }
+        public IntegerType build() { return new IntegerTypeImpl(minValue, maxValue, List.copyOf(enumValues), description); }
     }
 
     public static final class ArrayTypeBuilder {
+        private @Nullable String description = null;
         private final ParameterType  items;
         private int                  minItems = 0;
         private @Nullable Integer    maxItems = null;
@@ -94,10 +107,13 @@ public class ParamBuilder {
         private ArrayTypeBuilder(ParameterType items) { this.items = items; }
         public ArrayTypeBuilder minItems(int v) { minItems = v; return this; }
         public ArrayTypeBuilder maxItems(int v) { maxItems = v; return this; }
-        public ArrayType build() { return new ArrayTypeImpl(items, minItems, maxItems); }
+        /** What a value of this type means; see {@link ParameterType#description()}. */
+        public ArrayTypeBuilder description(String v) { description = v; return this; }
+        public ArrayType build() { return new ArrayTypeImpl(items, minItems, maxItems, description); }
     }
 
     public static final class ObjectTypeBuilder {
+        private @Nullable String description = null;
         private Map<String, ParameterType> properties          = new LinkedHashMap<>();
         private List<String>               required            = new ArrayList<>();
         private boolean                    additionalProperties = false;
@@ -105,18 +121,23 @@ public class ParamBuilder {
         public ObjectTypeBuilder property(String name, ParameterType type)        { properties.put(name, type); return this; }
         public ObjectTypeBuilder required(String... names)                         { required = List.of(names); return this; }
         public ObjectTypeBuilder additionalProperties(boolean v)                   { additionalProperties = v;  return this; }
+        /** What a value of this type means; see {@link ParameterType#description()}. */
+        public ObjectTypeBuilder description(String v) { description = v; return this; }
         public ObjectType build() {
-            return new ObjectTypeImpl(Collections.unmodifiableMap(new LinkedHashMap<>(properties)), List.copyOf(required), additionalProperties);
+            return new ObjectTypeImpl(Collections.unmodifiableMap(new LinkedHashMap<>(properties)), List.copyOf(required), additionalProperties, description);
         }
     }
 
     public static final class BlobTypeBuilder {
+        private @Nullable String description = null;
         private List<BlobEncoding>   encodings   = new ArrayList<>();
         private @Nullable String     contentType = null;
 
         public BlobTypeBuilder encodings(BlobEncoding... v) { encodings   = List.of(v); return this; }
         public BlobTypeBuilder contentType(String v)        { contentType = v;          return this; }
-        public BlobType build() { return new BlobTypeImpl(List.copyOf(encodings), contentType); }
+        /** What a value of this type means; see {@link ParameterType#description()}. */
+        public BlobTypeBuilder description(String v) { description = v; return this; }
+        public BlobType build() { return new BlobTypeImpl(List.copyOf(encodings), contentType, description); }
     }
 
     // ── Parameter builders ────────────────────────────────────────────────────

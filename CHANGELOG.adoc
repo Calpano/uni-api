@@ -15,6 +15,8 @@ An exhaustive `switch` over `ParameterType` needs a case for it.
 * `ApiDefinition` has a new method, `types()`.
 A class that implements `ApiDefinition` itself must implement it; `ApiDefinitionImpl` has a new record component.
 * `ApiDefinition` also has `servers()`, `contact()` and `license()`, and `Operation` has `deprecated()`, each with a new record component.
+* `ParameterType` has `description()` and `withDescription(...)`, and every type record a new `description` component.
+* OpenAPI export and the live REST spec write OpenAPI 3.1.1 instead of 3.0.3.
 
 === Added
 
@@ -28,6 +30,11 @@ The importer rebuilds the group tree from these tags.
 * Tag descriptions are imported as group descriptions.
 * API servers, contact and license (`ServerInfo`, `ContactInfo`, `LicenseInfo`), and a `deprecated` flag on operations.
 OpenAPI import and export keep them; the live REST spec shows them, after its own server.
+* Schema descriptions: every type can have a description (`description(...)` on the type builders, `withDescription(...)` on any type, `ApiDefinition.descriptionOf(type)`).
+OpenAPI import and export keep them, also next to a `$ref`; MCP tool schemas and CLI help show a parameter's description, else its type's.
+MCP tool schemas now include parameter descriptions at all.
+* OpenAPI 3.1 export: `OpenApiExporter` and the live REST spec write 3.1.1, which also makes `mutualTLS` security schemes valid and keeps a license's SPDX `identifier`.
+* `McpStreamableServer` and `McpSseServer` have `start(host, port)`, to bind `127.0.0.1` only.
 * Apache License 2.0, copyright IT-Beratung Dr. Max Völkel: `LICENSE`, `NOTICE`, and the license in the pom.
 
 === Fixed
@@ -37,6 +44,10 @@ OpenAPI import and export keep them; the live REST spec shows them, after its ow
 * The exporter dropped every operation in a nested group.
 * The importer crashed on an `enum` that contains `null`, as OpenAPI 3.1 allows.
 * The importer now reads OpenAPI 3.1 `type` arrays such as `[string, "null"]`, and treats a schema with `properties` but no `type` as an object.
+* For OpenAPI 3.1, a `$ref` with a sibling such as `description` stayed a reference only in name: swagger-parser replaced it by a copy of its target.
+The parser now resolves references only for documents that refer to other files.
+* Server tests could fail with 404: bound to every interface, a test server could get a port that another program holds on `127.0.0.1`, which then answered instead.
+They now bind `127.0.0.1`.
 * `allOf` is merged into one object type; `allOf: [$ref]`, used to put a description next to a reference, stays a reference.
 * README: the examples compile and the guide links work.
 

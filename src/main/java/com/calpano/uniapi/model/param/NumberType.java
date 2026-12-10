@@ -9,4 +9,6 @@ public non-sealed interface NumberType extends ScalarType {
     @Nullable Double minValue();
     @Nullable Double maxValue();
     List<Double> enumValues();
+
+    @Override NumberType withDescription(@Nullable String description);
 }

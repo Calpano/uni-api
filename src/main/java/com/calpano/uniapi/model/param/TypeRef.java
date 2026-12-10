@@ -1,5 +1,7 @@
 package com.calpano.uniapi.model.param;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * A reference, by name, to a type registered in {@link com.calpano.uniapi.model.core.ApiDefinition#types()}.
  *
@@ -11,4 +13,6 @@ package com.calpano.uniapi.model.param;
 public non-sealed interface TypeRef extends ParameterType {
     /** Name of the referenced type in {@link com.calpano.uniapi.model.core.ApiDefinition#types()}. */
     String name();
+
+    @Override TypeRef withDescription(@Nullable String description);
 }

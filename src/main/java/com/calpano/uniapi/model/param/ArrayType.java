@@ -9,4 +9,6 @@ public non-sealed interface ArrayType extends CompositeType {
     ParameterType items();
     int minItems();
     @Nullable Integer maxItems();
+
+    @Override ArrayType withDescription(@Nullable String description);
 }

@@ -3,10 +3,11 @@ package com.calpano.uniapi.io;
 import com.calpano.uniapi.model.auth.*;
 import com.calpano.uniapi.model.core.*;
 import com.calpano.uniapi.model.param.*;
-import io.swagger.v3.core.util.Json;
-import io.swagger.v3.core.util.Yaml;
+import io.swagger.v3.core.util.Json31;
+import io.swagger.v3.core.util.Yaml31;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
+import io.swagger.v3.oas.models.SpecVersion;
 import io.swagger.v3.oas.models.PathItem;
 import io.swagger.v3.oas.models.Paths;
 import io.swagger.v3.oas.models.info.Info;
@@ -28,7 +29,7 @@ import java.nio.file.Path;
 import java.util.*;
 
 /**
- * Exports a {@link ApiDefinition} to an OpenAPI 3.0.3 specification.
+ * Exports a {@link ApiDefinition} to an OpenAPI 3.1.1 specification.
  * <p>
  * Mapping summary:
  * <ul>
@@ -50,20 +51,20 @@ public class OpenApiExporter {
 
     // ── Entry points ──────────────────────────────────────────────────────────
 
-    /** Converts a UniAPI definition to an OpenAPI 3.0.3 object model. */
+    /** Converts a UniAPI definition to an OpenAPI 3.1.1 object model. */
     public static OpenAPI toOpenApi(ApiDefinition api) {
         return new Converter(api).convert();
     }
 
     /** Serializes to a YAML string. */
     public static String toYaml(ApiDefinition api) {
-        try { return Yaml.mapper().writerWithDefaultPrettyPrinter().writeValueAsString(toOpenApi(api)); }
+        try { return Yaml31.mapper().writerWithDefaultPrettyPrinter().writeValueAsString(toOpenApi(api)); }
         catch (Exception e) { throw new RuntimeException(e); }
     }
 
     /** Serializes to a JSON string. */
     public static String toJson(ApiDefinition api) {
-        try { return Json.mapper().writerWithDefaultPrettyPrinter().writeValueAsString(toOpenApi(api)); }
+        try { return Json31.mapper().writerWithDefaultPrettyPrinter().writeValueAsString(toOpenApi(api)); }
         catch (Exception e) { throw new RuntimeException(e); }
     }
 
@@ -77,12 +78,14 @@ public class OpenApiExporter {
     // ── Converter (handles name clashes with swagger-core via FQN) ────────────
 
     static final String SCHEMA_REF_PREFIX = "#/components/schemas/";
+    /** The OpenAPI version written. */
+    public static final String OPENAPI_VERSION = "3.1.1";
     /** Tag extension naming the parent tag of a nested group's tag (OpenAPI 3.2 has {@code parent} for this). */
     public static final String PARENT_TAG_EXTENSION = "x-uniapi-parent";
 
     private static final class Converter {
         private final ApiDefinition api;
-        private final OpenAPI       openApi    = new OpenAPI().openapi("3.0.3");
+        private final OpenAPI       openApi    = new OpenAPI(SpecVersion.V31).openapi(OPENAPI_VERSION);
         private final Components    components = new Components();
         private final Paths         paths      = new Paths();
         /** Identity map: UniAPI auth instance → registered security scheme ID. */
@@ -133,10 +136,9 @@ public class OpenApiExporter {
 
         private static io.swagger.v3.oas.models.info.@Nullable License toOasLicense(@Nullable LicenseInfo l) {
             if (l == null) return null;
-            // OpenAPI 3.0 has no SPDX identifier: point at its SPDX page when there is no url
-            String url = l.url() != null ? l.url()
-                    : l.identifier() != null ? "https://spdx.org/licenses/" + l.identifier() + ".html" : null;
-            return new io.swagger.v3.oas.models.info.License().name(l.name()).url(url);
+            // identifier and url are mutually exclusive in OpenAPI 3.1; the identifier says more
+            var license = new io.swagger.v3.oas.models.info.License().name(l.name());
+            return l.identifier() != null ? license.identifier(l.identifier()) : license.url(l.url());
         }
 
         // ── Group → tag ───────────────────────────────────────────────────────
@@ -337,6 +339,13 @@ public class OpenApiExporter {
         // ── ParameterType → Schema ────────────────────────────────────────────
 
         private Schema<?> typeToSchema(ParameterType type) {
+            Schema<?> schema = bareTypeToSchema(type);
+            // OpenAPI 3.1 allows a description next to a $ref
+            if (type.description() != null) schema.description(type.description());
+            return schema;
+        }
+
+        private Schema<?> bareTypeToSchema(ParameterType type) {
             if (type instanceof TypeRef ref) return new Schema<>().$ref(SCHEMA_REF_PREFIX + ref.name());
             if (type instanceof StringType st) {
                 StringSchema s = new StringSchema();

@@ -33,7 +33,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Generates an OpenAPI 3.0.3 spec (as a {@code Map} ready for JSON/YAML serialisation)
+ * Generates an OpenAPI 3.1.1 spec (as a {@code Map} ready for JSON/YAML serialisation)
  * from an {@link ApiDefinition}.
  *
  * <p>Mapping rules:
@@ -51,7 +51,7 @@ public class OpenApiSpecGenerator {
 
     public Map<String, Object> generate(ApiDefinition def, String serverUrl) {
         Map<String, Object> spec = new LinkedHashMap<>();
-        spec.put("openapi", "3.0.3");
+        spec.put("openapi", "3.1.1");
         Map<String, Object> info = new LinkedHashMap<>();
         info.put("title", def.name());
         info.put("version", def.version());
@@ -66,10 +66,11 @@ public class OpenApiSpecGenerator {
         }
         LicenseInfo license = def.license();
         if (license != null) {
-            // 3.0.3 has no license identifier; its url is the closest
+            // identifier and url are mutually exclusive in OpenAPI 3.1
             Map<String, Object> l = new LinkedHashMap<>();
             l.put("name", license.name());
-            if (license.url() != null) l.put("url", license.url());
+            if (license.identifier() != null) l.put("identifier", license.identifier());
+            else if (license.url() != null) l.put("url", license.url());
             info.put("license", l);
         }
         spec.put("info", info);
@@ -137,10 +138,6 @@ public class OpenApiSpecGenerator {
 
         for (Parameter p : op.params()) {
             Map<String, Object> propSchema = paramToSchema(p);
-            if ((p.source() == ParameterSource.AUTH || p.description() != null) && propSchema.containsKey("$ref")) {
-                // keys next to $ref are ignored in OpenAPI 3.0: wrap the reference
-                propSchema = new LinkedHashMap<>(Map.of("allOf", List.of(propSchema)));
-            }
             if (p.source() == ParameterSource.AUTH) propSchema.put("x-auth-param", true);
             if (p.description() != null) propSchema.put("description", p.description());
             properties.put(p.name(), propSchema);
@@ -181,6 +178,12 @@ public class OpenApiSpecGenerator {
     }
 
     private Map<String, Object> typeToSchema(ParameterType t) {
+        Map<String, Object> schema = bareTypeToSchema(t);
+        if (t.description() != null) schema.put("description", t.description());
+        return schema;
+    }
+
+    private Map<String, Object> bareTypeToSchema(ParameterType t) {
         return switch (t) {
             case SecretType ignored   -> new LinkedHashMap<>(Map.of("type", "string", "format", "password"));
             case IntegerType ignored  -> new LinkedHashMap<>(Map.of("type", "integer"));

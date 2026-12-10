@@ -1,5 +1,6 @@
 package com.calpano.uniapi.adapter.mcp;
 
+import org.jspecify.annotations.Nullable;
 import com.calpano.uniapi.executor.ExecutionOutcome;
 import com.calpano.uniapi.executor.IExecutor;
 import com.calpano.uniapi.model.core.ApiDefinition;
@@ -163,22 +164,35 @@ public class McpHandler {
             ObjectNode propNode = mapper.createObjectNode();
             if (param instanceof Flag) {
                 propNode.put("type", "boolean");
+                describe(propNode, param.description());
                 properties.set(param.name(), propNode);
             } else if (param instanceof SingleParam single) {
                 propNode.put("type", jsonTypeName(def.resolve(single.type())));
+                describe(propNode, describedBy(def, single.description(), single.type()));
                 properties.set(single.name(), propNode);
-            } else if (param instanceof ListParam) {
+            } else if (param instanceof ListParam list) {
                 propNode.put("type", "array");
+                describe(propNode, list.description());
                 properties.set(param.name(), propNode);
             } else if (param instanceof PositionalParam positional) {
                 String key = positional.name().isEmpty() ? "#" + positional.index() : positional.name();
                 propNode.put("type", jsonTypeName(def.resolve(positional.type())));
+                describe(propNode, describedBy(def, positional.description(), positional.type()));
                 properties.set(key, propNode);
             }
         }
 
         schema.set("properties", properties);
         return schema;
+    }
+
+    private static void describe(ObjectNode node, @Nullable String description) {
+        if (description != null) node.put("description", description);
+    }
+
+    /** A parameter's own description, else its type's. */
+    private static @Nullable String describedBy(ApiDefinition def, @Nullable String own, ParameterType type) {
+        return own != null ? own : def.descriptionOf(type);
     }
 
     private String jsonTypeName(ParameterType type) {

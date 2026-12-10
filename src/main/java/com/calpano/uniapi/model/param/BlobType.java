@@ -9,4 +9,6 @@ import org.jspecify.annotations.Nullable;
 public non-sealed interface BlobType extends BinaryType {
     List<BlobEncoding> encodings();
     @Nullable String contentType();
+
+    @Override BlobType withDescription(@Nullable String description);
 }

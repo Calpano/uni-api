@@ -124,7 +124,7 @@ class OpenApiExporterTest {
     @Test
     void yamlIsValidString() {
         String yaml = OpenApiExporter.toYaml(petstore);
-        assertThat(yaml).contains("openapi: 3.0.3");
+        assertThat(yaml).contains("openapi: 3.1.1");
         assertThat(yaml).contains("Petstore");
         assertThat(yaml).contains("listPets");
     }
