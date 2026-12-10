@@ -1,5 +1,20 @@
 package com.calpano.uniapi.adapter.rest;
 
+import com.calpano.uniapi.model.Formats;
+import com.calpano.uniapi.model.HttpPaths;
+import com.calpano.uniapi.model.ParamBuilder;
+import com.calpano.uniapi.model.param.ArrayType;
+import com.calpano.uniapi.model.param.BinaryType;
+import com.calpano.uniapi.model.param.Flag;
+import com.calpano.uniapi.model.param.ListParam;
+import com.calpano.uniapi.model.param.Parameter;
+import com.calpano.uniapi.model.param.ParameterType;
+import com.calpano.uniapi.model.param.PositionalParam;
+import com.calpano.uniapi.model.param.SingleParam;
+import io.javalin.http.Context;
+import io.javalin.http.Handler;
+import java.nio.charset.StandardCharsets;
+import java.util.Comparator;
 import com.calpano.uniapi.executor.ExecutionOutcome;
 import com.calpano.uniapi.executor.IExecutor;
 import com.calpano.uniapi.model.core.ApiDefinition;
@@ -118,51 +133,39 @@ public class UniApiRestServer {
                 } else {
                     args = jsonMapper.readValue(body, new TypeReference<Map<String, Object>>() {});
                 }
-                OperationResult result = operation.result();
-                ResultFormat format = null;
-                if (result != null) {
-                    // Negotiate before running: an unacceptable Accept must not cause side effects
-                    format = FormatNegotiator.negotiate(ctx.header("Accept"), result.formats()).orElse(null);
-                    if (format == null) {
-                        ctx.status(406);
-                        ctx.json(Map.of(
-                                "code", "NOT_ACCEPTABLE",
-                                "message", "Cannot answer with any media type the Accept header allows",
-                                "available", result.formats().stream().map(ResultFormat::mediaType).toList()));
-                        return;
-                    }
-                    if (result.formats().size() > 1) ctx.header("Vary", "Accept");
-                }
-                ExecutionOutcome outcome = format != null
-                        ? executor.execute(operation, args, format)
-                        : executor.execute(operation, args);
-                if (outcome instanceof ExecutionOutcome.Success success) {
-                    if (format == null) {
-                        ctx.status(204);
-                        return;
-                    }
-                    ResultOutput output;
-                    try {
-                        output = ResultOutput.of(operation, format, success.value(), def,
-                                ResultRenderer.Audience.PROGRAM);
-                    } catch (RuntimeException e) {
-                        ctx.status(500);
-                        ctx.json(Map.of("code", "RESULT_FORMAT", "message", String.valueOf(e.getMessage())));
-                        return;
-                    }
-                    ctx.status(200);
-                    ctx.contentType(output.isText() ? output.mediaType() + "; charset=utf-8" : output.mediaType());
-                    ctx.result(output.asBytes());
-                } else if (outcome instanceof ExecutionOutcome.Failure failure) {
-                    OperationError error = failure.error();
-                    int status = error.resolvedHttpStatus();
-                    ctx.status(status);
-                    ctx.json(Map.of(
-                        "code", error.code(),
-                        "message", error.message()
-                    ));
-                }
+                respond(ctx, operation, args, def);
             });
+
+            // Each operation with a path also at its own method and path, most specific first, so
+            // that /orders/report wins over /orders/{orderId}
+            ApiDefinition def = executor.definition();
+            List<Operation> routed = new ArrayList<>();
+            collectOperations(def.operations(), def.groups(), routed);
+            routed.removeIf(op -> op.path() == null);
+            routed.sort(Comparator.comparing(op -> specificity(op.path())));
+            for (Operation op : routed) {
+                checkNotReserved(op);
+                Handler handler = ctx -> {
+                    Map<String, Object> args;
+                    try {
+                        args = arguments(ctx, op, def);
+                    } catch (IllegalArgumentException e) {
+                        ctx.status(400);
+                        ctx.json(Map.of("code", "BAD_ARGUMENT", "message", String.valueOf(e.getMessage())));
+                        return;
+                    }
+                    respond(ctx, op, args, def);
+                };
+                switch (HttpPaths.methodOf(op)) {
+                    case GET     -> config.routes.get(op.path(), handler);
+                    case POST    -> config.routes.post(op.path(), handler);
+                    case PUT     -> config.routes.put(op.path(), handler);
+                    case PATCH   -> config.routes.patch(op.path(), handler);
+                    case DELETE  -> config.routes.delete(op.path(), handler);
+                    case HEAD    -> config.routes.head(op.path(), handler);
+                    case OPTIONS -> config.routes.options(op.path(), handler);
+                }
+            }
         });
 
         if (host == null) {
@@ -171,6 +174,120 @@ public class UniApiRestServer {
             app.start(host, port);
         }
         return this;
+    }
+
+    /** Negotiates, runs and answers: the same for the uni-api route and an operation's own. */
+    private void respond(Context ctx, Operation operation, Map<String, Object> args, ApiDefinition def) {
+        OperationResult result = operation.result();
+        ResultFormat format = null;
+        if (result != null) {
+            // Negotiate before running: an unacceptable Accept must not cause side effects
+            format = FormatNegotiator.negotiate(ctx.header("Accept"), result.formats()).orElse(null);
+            if (format == null) {
+                ctx.status(406);
+                ctx.json(Map.of(
+                        "code", "NOT_ACCEPTABLE",
+                        "message", "Cannot answer with any media type the Accept header allows",
+                        "available", result.formats().stream().map(ResultFormat::mediaType).toList()));
+                return;
+            }
+            if (result.formats().size() > 1) ctx.header("Vary", "Accept");
+        }
+        ExecutionOutcome outcome = format != null
+                ? executor.execute(operation, args, format)
+                : executor.execute(operation, args);
+        if (outcome instanceof ExecutionOutcome.Success success) {
+            if (format == null) {
+                ctx.status(204);
+                return;
+            }
+            ResultOutput output;
+            try {
+                output = ResultOutput.of(operation, format, success.value(), def, ResultRenderer.Audience.PROGRAM);
+            } catch (RuntimeException e) {
+                ctx.status(500);
+                ctx.json(Map.of("code", "RESULT_FORMAT", "message", String.valueOf(e.getMessage())));
+                return;
+            }
+            ctx.status(200);
+            ctx.contentType(output.isText() ? output.mediaType() + "; charset=utf-8" : output.mediaType());
+            ctx.result(output.asBytes());
+        } else if (outcome instanceof ExecutionOutcome.Failure failure) {
+            OperationError error = failure.error();
+            ctx.status(error.resolvedHttpStatus());
+            ctx.json(Map.of("code", error.code(), "message", error.message()));
+        }
+    }
+
+    /** The arguments of a call on an operation's own route: each from where its binding says. */
+    private Map<String, Object> arguments(Context ctx, Operation op, ApiDefinition def) throws Exception {
+        Map<String, Object> args = new HashMap<>();
+        for (Parameter p : op.params()) {
+            ParameterType type = typeOf(p);
+            switch (HttpPaths.bindingOf(p)) {
+                case PATH -> args.put(p.name(), ArgumentParser.parse(p.name(), ctx.pathParam(p.name()), type, def));
+                case QUERY -> {
+                    List<String> values = ctx.queryParams(p.name());
+                    if (values.isEmpty()) continue;
+                    boolean many = p instanceof ListParam || def.resolve(type) instanceof ArrayType;
+                    if (many) {
+                        List<Object> list = new ArrayList<>();
+                        for (String v : values) list.add(ArgumentParser.parse(p.name(), v, type, def));
+                        args.put(p.name(), list);
+                    } else {
+                        args.put(p.name(), ArgumentParser.parse(p.name(), values.get(0), type, def));
+                    }
+                }
+                case HEADER -> {
+                    String v = ctx.header(p.name());
+                    if (v != null) args.put(p.name(), ArgumentParser.parse(p.name(), v, type, def));
+                }
+                case COOKIE_ENV_VAR -> {
+                    String v = ctx.cookie(p.name());
+                    if (v != null) args.put(p.name(), ArgumentParser.parse(p.name(), v, type, def));
+                }
+                case BODY -> {
+                    byte[] body = ctx.bodyAsBytes();
+                    if (body.length == 0) continue;
+                    ParameterType resolved = def.resolve(type);
+                    String contentType = ctx.contentType() != null ? Formats.normalize(ctx.contentType()) : "application/json";
+                    if (resolved instanceof BinaryType) args.put(p.name(), body);
+                    else if (Formats.renderingOf(contentType) == Formats.Rendering.JSON)
+                        args.put(p.name(), jsonMapper.readValue(body, Object.class));
+                    else args.put(p.name(), new String(body, StandardCharsets.UTF_8));
+                }
+            }
+        }
+        return args;
+    }
+
+    private static ParameterType typeOf(Parameter p) {
+        return switch (p) {
+            case SingleParam sp -> sp.type();
+            case PositionalParam pp -> pp.type();
+            case ListParam lp -> lp.itemType();
+            case Flag ignored -> ParamBuilder.booleanType();
+        };
+    }
+
+    /** Sorts literal segments before variables, segment by segment: {@code /orders/report} before {@code /orders/{id}}. */
+    static String specificity(String path) {
+        StringBuilder key = new StringBuilder();
+        for (String segment : path.split("/")) key.append(segment.contains("{") ? '1' : '0');
+        return key + path;
+    }
+
+    private static void checkNotReserved(Operation op) {
+        String path = op.path();
+        if (path.equals("/openapi.json") || path.equals("/openapi.yaml")
+                || path.equals("/api/operations") || path.startsWith("/api/operations/"))
+            throw new IllegalStateException("Operation '" + op.name() + "' has path " + path
+                    + ", which this server keeps for itself");
+    }
+
+    private static void collectOperations(List<Operation> ops, List<OperationGroup> groups, List<Operation> into) {
+        into.addAll(ops);
+        for (OperationGroup g : groups) collectOperations(g.operations(), g.nested(), into);
     }
 
     public int port() {

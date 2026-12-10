@@ -201,6 +201,10 @@ The server answers in the format the `Accept` header asks for.
 When none of the operation's formats fits, it answers `406 Not Acceptable` with the formats it has.
 A client that sends no `Accept`, or `*/*`, gets the default format, so most clients see no change.
 * Errors are JSON as before.
+* *Own paths.*
+An operation with a path, such as one imported from OpenAPI, is also served at that method and path, `GET /orders/42`.
+The live OpenAPI document lists that route for it instead of `POST /api/operations/{name}`, which still works.
+A path that the server keeps for itself (`/openapi.json`, `/openapi.yaml`, `/api/operations…`) makes `start` fail.
 
 [[cli]]
 === CLI

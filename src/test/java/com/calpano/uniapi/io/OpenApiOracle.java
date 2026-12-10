@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * publishes for its version (2.0, 3.0, 3.1 or 3.2), stored in {@code src/test/resources/openapi-schemas}.
  * The oracle also counts the operations a document declares, straight from its {@code paths}.
  */
-final class OpenApiOracle {
+public final class OpenApiOracle {
 
     static final Path SCHEMA_DIR = Path.of("src/test/resources/openapi-schemas");
 
@@ -43,7 +43,7 @@ final class OpenApiOracle {
     private OpenApiOracle() {}
 
     /** The verdict for one document: its OpenAPI version and every schema violation found. */
-    record Verdict(String version, List<String> errors) {
+    public record Verdict(String version, List<String> errors) {
         boolean valid() { return errors.isEmpty(); }
     }
 
@@ -70,7 +70,7 @@ final class OpenApiOracle {
     }
 
     /** Validates an OpenAPI document given as YAML (or JSON, which is YAML too). */
-    static Verdict validateYaml(String yaml) {
+    public static Verdict validateYaml(String yaml) {
         return validate(YAML.readTree(yaml));
     }
 

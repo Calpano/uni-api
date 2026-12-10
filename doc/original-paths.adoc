@@ -1,23 +1,22 @@
 = Original paths
 :toc:
 
-Status: design, 2026-12-10; decisions taken.
+Status: implemented in 2.0.0, 2026-12-10.
 
 An operation should keep the HTTP path it has in OpenAPI, so that `/orders/{orderId}` survives an import and an export, and so that uni-api can serve and call an API on its own paths.
 Task: `uni-api-original-paths`.
 
-[[today]]
-== What there is today
+[[before]]
+== What there was before
 
-* `Operation` has a name and an `httpMethod()`, but no path.
-* The importer reads the path of each operation, uses it to make a name when there is no `operationId` (`get /users/{id}` becomes `getUsersById`), and drops it.
-* The exporter derives a path from the name: `/{name}` and a `/{param}` for each path-bound parameter.
+* `Operation` had a name and an `httpMethod()`, but no path.
+* The importer read the path of each operation, used it to make a name when there was no `operationId` (`get /users/{id}` becomes `getUsersById`), and dropped it.
+* The exporter derived a path from the name: `/{name}` and a `/{param}` for each path-bound parameter.
 So `/orders/{orderId}` comes back as `/getOrder/{orderId}`, and `GET` and `DELETE` on one path become two paths.
-Pinned by `OpenApiRoundTripTest.Lost#originalPathsLost` and `#pathSharingLost`.
-* The REST server serves every operation as `POST /api/operations/{name}`, with all arguments as one JSON object, whatever their binding.
-Its live OpenAPI document says so.
-* `RemoteRestExecutor` calls an API on its own paths, but it reads them from the spec text again, beside the model.
-It cannot call an API described only by an `ApiDefinition`, one loaded from JSON say.
+Those two losses are now `OpenApiRoundTripTest.Preserved#originalPaths` and `#pathSharing`.
+* The REST server served every operation as `POST /api/operations/{name}`, with all arguments as one JSON object, whatever their binding.
+* `RemoteRestExecutor` called an API on its own paths, but read them from the spec text again, beside the model.
+It could not call an API described only by an `ApiDefinition`, and it sent an empty body when called through the CLI or MCP.
 
 [[model]]
 == Model
@@ -82,8 +81,7 @@ Operations with the same path share one path item again, which brings `#pathShar
 [[rest]]
 == REST server
 
-This is the part with a choice in it, see <<decisions>>.
-The recommendation is that the server serves both:
+The server serves both (decision 1):
 
 * `POST /api/operations/{name}` stays, for every operation, unchanged.
 It is the uniform entry point: generic clients, the operation list at `GET /api/operations`, and operations without a path use it.
@@ -104,8 +102,8 @@ A native route takes each argument from where its binding says:
 |===
 
 Path, query, header and cookie values arrive as strings.
-A new `ArgumentParser` converts them to the declared types (integer, number, boolean, enum, list), and answers 400 for a value that does not convert.
-The CLI does the same through picocli today; the REST server needs its own, and MCP needs none, because its arguments arrive as JSON.
+`ArgumentParser` converts them to the declared types (integer, number, boolean, enum, list), and answers 400 for a value that does not convert.
+The values are as a JSON body would have them (`Integer` or `Long`, `Double`, `Boolean`, text), the same as on the `POST` route; MCP passes JSON values too, while the CLI passes scalars as text.
 
 Routing:
 
@@ -121,8 +119,10 @@ The `POST` route stays served for all operations, and stays documented in the RE
 [[remote]]
 == RemoteRestExecutor
 
-The executor gets a constructor that takes an `ApiDefinition` and a base URL, and calls each operation at its method and path, with each argument where its binding says.
-The constructors that take spec text import it and call that constructor; the executor's own second reading of the spec goes away.
+The executor has a constructor that takes an `ApiDefinition` and a base URL, and calls each operation at its method and path, with each argument where its binding says.
+The constructors that take spec text import it and call that constructor.
+The body is the one `body` argument the model declares; a string for an object or array type is JSON text, as the CLI and MCP pass it.
+Without a format it asks for the operation's default media type, and for a rendered one it prefers JSON but takes what the server has.
 An operation without a path is called at `POST /api/operations/{name}`, so that one uni-api server can call another.
 
 [[cli-mcp]]
@@ -143,12 +143,9 @@ Groups and paths often differ in shape, and an import would have to split paths 
 . *No silent repair of a faulty spec.*
 The import fails; an option the caller sets adds missing path parameters.
 
-[[plan]]
-== Plan
+[[later]]
+== Not done
 
-. Model, builder, validation, JSON; import and export; the two LOST tests become PRESERVED.
-. `RemoteRestExecutor` on the model.
-. REST native routes, `ArgumentParser`, the live spec.
-. CHANGELOG, README, migration guide (a new record component of `OperationImpl`), issue closed.
-
-Step 1 alone closes the fidelity gap; steps 2 and 3 make the paths do something.
+* Parameter `style` and `explode`: a query list is always repeated (`?tag=a&tag=b`), a path or header list is not supported.
+OpenAPI's other styles (`?tag=a,b`, matrix, label, deep objects) are not in the model.
+* Request body media types other than JSON and `application/octet-stream`, such as forms.

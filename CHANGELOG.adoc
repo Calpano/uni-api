@@ -53,6 +53,9 @@ OpenAPI import and export keep it, so `/orders/{orderId}` no longer comes back a
 `HttpPaths` gives an operation's method, path and parameter bindings, derived where not declared.
 * `RemoteRestExecutor` works from an `ApiDefinition` (new constructors), so it calls an API built in code or loaded from JSON as well as an imported one.
 It sends each argument where its binding says, lists as repeated query parameters, cookies, and binary bodies; an operation without a path goes to uni-api's `POST /api/operations/{name}`.
+* The REST server serves each operation that has a path at its own method and path as well, `GET /orders/42`, taking each argument from where its binding says and converting it to its type (400 when it does not convert).
+Literal segments win over variables, `/orders/report` over `/orders/{orderId}`.
+The live OpenAPI document lists these routes for such operations; `POST /api/operations/{name}` still serves every operation.
 * OpenAPI 3.1 export: `OpenApiExporter` and the live REST spec write 3.1.1, which also makes `mutualTLS` security schemes valid and keeps a license's SPDX `identifier`.
 * `McpStreamableServer` and `McpSseServer` have `start(host, port)`, to bind `127.0.0.1` only.
 * Apache License 2.0, copyright IT-Beratung Dr. Max Völkel: `LICENSE`, `NOTICE`, and the license in the pom.

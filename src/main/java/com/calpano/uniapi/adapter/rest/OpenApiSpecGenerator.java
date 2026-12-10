@@ -1,5 +1,8 @@
 package com.calpano.uniapi.adapter.rest;
 
+import java.util.Locale;
+import com.calpano.uniapi.model.param.ParameterBinding;
+import com.calpano.uniapi.model.HttpPaths;
 import com.calpano.uniapi.model.auth.ApiKeyAuth;
 import com.calpano.uniapi.model.auth.AuthScheme;
 import com.calpano.uniapi.model.auth.BearerAuth;
@@ -106,8 +109,8 @@ public class OpenApiSpecGenerator {
 
         // ── paths ─────────────────────────────────────────────────────────────
         Map<String, Object> paths = new LinkedHashMap<>();
-        collectPaths(def.operations(), paths);
-        for (OperationGroup g : def.groups()) collectGroupPaths(g, paths);
+        collectPaths(def, def.operations(), paths);
+        for (OperationGroup g : def.groups()) collectGroupPaths(def, g, paths);
         spec.put("paths", paths);
 
         return spec;
@@ -115,21 +118,30 @@ public class OpenApiSpecGenerator {
 
     // ── path collection ───────────────────────────────────────────────────────
 
-    private void collectPaths(List<Operation> ops, Map<String, Object> paths) {
+    private void collectPaths(ApiDefinition def, List<Operation> ops, Map<String, Object> paths) {
         for (Operation op : ops) {
-            String path = "/api/operations/" + op.name();
-            paths.put(path, Map.of("post", buildOperation(op)));
+            // An operation is served at its own path when it has one; an operationId is unique, so
+            // the uni-api route, which serves it too, is not listed again
+            if (op.path() != null) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> item = (Map<String, Object>) paths.computeIfAbsent(op.path(), k -> new LinkedHashMap<>());
+                item.put(HttpPaths.methodOf(op).name().toLowerCase(Locale.ROOT), buildOperation(def, op, true));
+            } else {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("post", buildOperation(def, op, false));
+                paths.put("/api/operations/" + op.name(), item);
+            }
         }
     }
 
-    private void collectGroupPaths(OperationGroup group, Map<String, Object> paths) {
-        collectPaths(group.operations(), paths);
-        for (OperationGroup nested : group.nested()) collectGroupPaths(nested, paths);
+    private void collectGroupPaths(ApiDefinition def, OperationGroup group, Map<String, Object> paths) {
+        collectPaths(def, group.operations(), paths);
+        for (OperationGroup nested : group.nested()) collectGroupPaths(def, nested, paths);
     }
 
     // ── operation object ──────────────────────────────────────────────────────
 
-    private Map<String, Object> buildOperation(Operation op) {
+    private Map<String, Object> buildOperation(ApiDefinition def, Operation op, boolean ownPath) {
         Map<String, Object> opObj = new LinkedHashMap<>();
         opObj.put("operationId", op.name());
         if (op.description() != null) opObj.put("summary", op.description());
@@ -137,8 +149,37 @@ public class OpenApiSpecGenerator {
 
         Map<String, Object> properties = new LinkedHashMap<>();
         List<String> required = new ArrayList<>();
+        List<Map<String, Object>> parameters = new ArrayList<>();
 
         for (Parameter p : op.params()) {
+            if (ownPath) {
+                // Each parameter where its binding says; the body parameter is the whole body
+                ParameterBinding binding = HttpPaths.bindingOf(p);
+                Map<String, Object> schema = paramToSchema(p);
+                if (binding == ParameterBinding.BODY) {
+                    String mediaType = p instanceof SingleParam sp && def.resolve(sp.type()) instanceof BinaryType
+                            ? "application/octet-stream" : "application/json";
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    if (p.description() != null) body.put("description", p.description());
+                    body.put("required", p.required());
+                    body.put("content", Map.of(mediaType, Map.of("schema", schema)));
+                    opObj.put("requestBody", body);
+                } else {
+                    Map<String, Object> param = new LinkedHashMap<>();
+                    param.put("name", p.name());
+                    param.put("in", switch (binding) {
+                        case PATH -> "path";
+                        case HEADER -> "header";
+                        case COOKIE_ENV_VAR -> "cookie";
+                        default -> "query";
+                    });
+                    if (p.description() != null) param.put("description", p.description());
+                    if (binding == ParameterBinding.PATH || p.required()) param.put("required", true);
+                    param.put("schema", schema);
+                    parameters.add(param);
+                }
+                continue;
+            }
             Map<String, Object> propSchema = paramToSchema(p);
             if (p.source() == ParameterSource.AUTH) propSchema.put("x-auth-param", true);
             if (p.description() != null) propSchema.put("description", p.description());
@@ -146,6 +187,7 @@ public class OpenApiSpecGenerator {
             if (!p.allowNull()) required.add(p.name());
         }
 
+        if (!parameters.isEmpty()) opObj.put("parameters", parameters);
         if (!properties.isEmpty()) {
             Map<String, Object> bodySchema = new LinkedHashMap<>();
             bodySchema.put("type", "object");
@@ -169,6 +211,8 @@ public class OpenApiSpecGenerator {
             responses.put("200", Map.of("description", "Success", "content", content));
             responses.put("406", Map.of("description", "None of the media types the Accept header allows"));
         }
+        if (ownPath && op.params().stream().anyMatch(p -> HttpPaths.bindingOf(p) != ParameterBinding.BODY))
+            responses.put("400", Map.of("description", "A parameter is not of its type"));
         for (var error : op.errors()) {
             int status = error.resolvedHttpStatus();
             responses.put(String.valueOf(status), Map.of("description", error.message()));
