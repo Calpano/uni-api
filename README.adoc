@@ -124,6 +124,7 @@ The DSL is split across three classes: `ModelBuilder` (API, operations, groups, 
 
 [source,java]
 ----
+import com.calpano.uniapi.model.Formats;
 import static com.calpano.uniapi.model.AuthBuilder.*;
 import static com.calpano.uniapi.model.ModelBuilder.*;
 import static com.calpano.uniapi.model.ParamBuilder.*;
@@ -137,7 +138,7 @@ api("name", "1.0")
         .param(flag("verbose").shortAlias("v").build())
         .param(list("tags", stringType().build()).minSize(0).maxSize(10).build())
         .param(positional(0, integerType().build()).name("count").build())
-        .result(result(stringType().build()).contentType("text/plain").build())
+        .result(result(stringType().build()).format(Formats.TEXT).build())
         .error(error("NOT_FOUND", "Resource not found").httpStatus(404).exitCode(1).build())
         .auth(apiKey("X-Api-Key").build())               // per-operation override
         .build())
@@ -171,6 +172,22 @@ The importer keeps each `$ref` as a `typeRef`, so an imported spec re-exports at
 Adapters that need the structure behind a reference call `ApiDefinition.resolve(type)`.
 Any type can carry a description, also a reference; MCP and the CLI show it when the parameter
 has none of its own.
+
+Result formats: an operation lists the formats its result comes in, the default first.
+uni-api renders JSON, YAML, NDJSON, CSV, TSV and a text view from the value the operation returns;
+other formats, such as a PDF or a PNG, the operation writes itself.
+
+[source,java]
+----
+operation("orders")
+    .result(result(arrayType(typeRef("Order")).build())
+        .format(Formats.JSON).format(Formats.CSV).format("application/pdf").build())
+    .build();
+----
+
+REST negotiates them with `Accept` (406 when none fits); the CLI offers `--format json|csv|pdf|text`
+and `--json`, and without them shows a table on a terminal and tab-separated lines in a pipe, as
+`gh` does; MCP tools get a `format` argument. See link:doc/content-negotiation.adoc[content negotiation].
 
 OpenAPI export and the live spec at `/openapi.json` are OpenAPI 3.1.1. Import reads Swagger 2.0
 and OpenAPI 3.0, 3.1 and 3.2.

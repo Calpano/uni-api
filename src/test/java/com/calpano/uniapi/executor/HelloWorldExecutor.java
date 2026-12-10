@@ -31,7 +31,7 @@ public class HelloWorldExecutor implements IExecutor {
                         .description("Name to greet (defaults to \"World\")")
                         .build())
                 .result(ModelBuilder.result(ParamBuilder.stringType().build())
-                        .contentType("text/plain")
+                        .format("text/plain")
                         .build())
                 .error(ModelBuilder.error(ERR_UNKNOWN_OP, "No such operation")
                         .exitCode(1).build())

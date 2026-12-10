@@ -55,7 +55,7 @@ class OpenApiImporterTest {
         // result
         assertThat(listPets.result()).isNotNull();
         assertThat(listPets.result().type()).isInstanceOf(ArrayType.class);
-        assertThat(listPets.result().contentType()).isEqualTo("application/json");
+        assertThat(listPets.result().defaultFormat().mediaType()).isEqualTo("application/json");
 
         // error
         assertThat(listPets.errors()).hasSize(1);

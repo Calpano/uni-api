@@ -1,0 +1,215 @@
+= Content negotiation: one result, several formats
+:toc:
+:toclevels: 2
+
+Status: implemented in 2.0.0, 2026-12-10.
+
+An operation returns one value, and a caller may want it in different formats: JSON for a program, CSV for a spreadsheet, a table for a person at a terminal, a PDF for a printer.
+Each transport has its own way of asking:
+
+[cols="1,2"]
+|===
+|Transport |How a caller asks for a format
+
+|REST
+|The `Accept` header, with quality values: `Accept: text/csv, application/json;q=0.5`.
+OpenAPI lists one `content` entry per media type, each with its own schema.
+
+|CLI
+|An option: `--format csv`, and the shorthand `--json` that many tools offer.
+Without one, what suits the place the output goes: a terminal or a pipe.
+
+|MCP
+|No header and no flag: a tool result is a list of `text`, `image` and `resource` items.
+A format choice can only be an argument of the tool.
+|===
+
+This document designs one model for all three.
+
+[[before]]
+== What there was before
+
+* `OperationResult` had `contentType()` and `acceptableContentTypes()`.
+Its javadoc promised that REST uses `Accept` and the CLI gets a `--format` flag; neither adapter did anything with them.
+Only `OpenApiExporter` read them: it wrote each content type with the same schema.
+* REST answered `{"value": …}` as JSON, always.
+That envelope contradicted the OpenAPI document the same server generates, which declares the result type itself as the response body.
+* The CLI and MCP printed `value.toString()`: a `Map` came out as `{a=1, b=2}`, which is neither JSON nor meant for people.
+* The CLI exited with 0 when an operation failed.
+* The importer kept only the first media type of a response and dropped the others with their schemas.
+
+[[two-kinds]]
+== Two kinds of formats
+
+The design rests on one distinction.
+
+Renderings of the value::
+JSON, YAML, CSV, NDJSON and a plain-text view are the same structured value, written differently.
+uni-api can produce them from the value and its declared type, without the operation knowing.
+Every operation gets them for free once it declares them.
+
+Formats the operation produces::
+A PDF, a PNG, Markdown, an XML document with its own schema.
+Only the operation knows how to make one.
+It must learn which format was asked for, and it hands back text or bytes in that format.
+
+XML is in the second group on purpose: there is no faithful generic mapping from a JSON-shaped value to XML.
+
+[[model]]
+== Model
+
+`OperationResult` gets a list of formats in place of `contentType` and `acceptableContentTypes`.
+2.0.0 is not released, so this is the moment to break it.
+
+[source,java]
+----
+public interface OperationResult {
+    ParameterType type();
+    /** In order of preference; the first is the default. Empty means [JSON]. */
+    List<ResultFormat> formats();
+    boolean streaming();
+}
+
+public interface ResultFormat {
+    /** The media type, without parameters: "application/json", "text/csv". */
+    String mediaType();
+    /** The name on the CLI and in an MCP format argument: "json", "csv", "pdf". */
+    String name();
+    /** Who writes it: uni-api from the value, or the operation itself. */
+    Producer producer();
+    /** The schema of this representation where it differs from the result type, e.g. string for text/csv. */
+    @Nullable ParameterType type();
+
+    enum Producer { RENDERER, OPERATION }
+}
+----
+
+Built-in formats, in a class `Formats`:
+
+[cols="1,1,3"]
+|===
+|Constant |Media type |Renders
+
+|`JSON` |`application/json` |any value
+|`YAML` |`application/yaml` |any value
+|`NDJSON` |`application/x-ndjson` |an array, or a stream, one JSON value per line
+|`CSV`, `TSV` |`text/csv`, `text/tab-separated-values` |a tabular value: an array of objects with scalar properties, or an array of scalars
+|`TEXT` |`text/plain` |a view for people: a scalar as is, an object as `key: value` lines, an array of objects as an aligned table
+|===
+
+Anything else is declared with `Formats.produced("application/pdf")`, which the operation must write.
+Its name is derived from the media type (`pdf`, `markdown`, `xml`) unless given.
+
+[source,java]
+----
+result(arrayType(typeRef("Order")).build())
+    .format(Formats.JSON)                          // the default
+    .format(Formats.CSV)
+    .format(Formats.TEXT)
+    .format(Formats.produced("application/pdf"))
+    .build()
+----
+
+`format(String)` takes a media type: `Formats.of` makes it a rendered format if uni-api can render it, else a produced one.
+A result declared without formats has `JSON`, or `application/octet-stream` for binary data.
+
+`build()` checks what it can:
+a renderer must be able to render the type (`CSV` of a nested object is an error, so is `JSON` of a blob), names are unique, and a media type appears once.
+
+[[executor]]
+== Executor contract
+
+The executor learns the chosen format through a new overload; the old method stays the one to implement for operations that produce nothing themselves.
+
+[source,java]
+----
+public interface IExecutor {
+    ExecutionOutcome execute(Operation operation, Map<String, Object> args);
+
+    /** Called with the negotiated format; by default ignores it. */
+    default ExecutionOutcome execute(Operation operation, Map<String, Object> args, ResultFormat format) {
+        return execute(operation, args);
+    }
+}
+----
+
+* For a `RENDERER` format the executor returns the value, as today, and the adapter renders it.
+* For an `OPERATION` format it returns a `String` for a text media type, or `byte[]` or an `InputStream` for a binary one.
+Anything else is an error of the executor, reported as a server error.
+* Whatever the format, it may return a `Rendered(mediaType, content)`: a representation it already has, passed through unchanged.
+
+`RemoteRestExecutor` forwards a produced format's media type as `Accept` and passes the body through as `Rendered`.
+For a rendered format it asks for JSON and returns the parsed value, so that the adapter can render it as CSV or a table.
+
+The importer makes JSON and YAML of the result type rendered formats.
+Every other media type, CSV included, is produced: the server behind the spec writes it, often with a schema of its own (a CSV document is a `string`).
+
+[[negotiation]]
+== Negotiation
+
+One class, `FormatNegotiator`, decides for all transports.
+It takes what the caller accepts, as media ranges with quality values, and the declared formats.
+
+. Drop ranges with `q=0`.
+. For each format, take the most specific range that matches it (`text/csv` before `text/*` before `*/*`) and its `q`.
+. Choose the format with the highest `q`; on a tie, the one declared first, so the API's own preference decides.
+. If nothing matches, there is no format: REST answers 406, the CLI exits with a usage error.
+
+The CLI and MCP name one format, which is a range of one with `q=1`.
+
+[[rest]]
+== REST
+
+* `Accept` is negotiated as above; no `Accept`, or `*/*`, gives the first format.
+* No match: `406 Not Acceptable`, with a JSON body that lists the available media types.
+* The response has `Content-Type` (with `charset=utf-8` for text) and `Vary: Accept`.
+* The body is the representation itself: no `{"value": …}` envelope (see <<decisions>>).
+* Errors stay JSON whatever the `Accept` says; a CSV client still needs to read why it failed.
+* OpenAPI export writes one `content` entry per format, with the format's own schema where it has one.
+The import does the reverse, which closes the content-negotiation gap of the round-trip test.
+
+[[cli]]
+== CLI
+
+* The CLI offers the declared formats and, always, `text`: the view for people.
+* `--format <name>` chooses one, with the names as completion candidates and the default in `--help`.
+* `--json` is shorthand for `--format json`.
+Unlike `gh --json fields`, it takes no field list; field selection is a separate feature.
+* Without `--format`, as `gh` does: when uni-api renders the default format, the text view, aligned with a header row on a terminal and tab-separated without one in a pipe.
+So `orders` shows a table, `orders | sort` gets lines, and `orders --json | jq` gets JSON.
+When the operation produces its default format itself, a Markdown report say, that format.
+* A binary format is not written to a terminal: the CLI exits with 2 and a hint to redirect, as `curl` does.
+In a pipe it goes to the byte stream under standard output.
+* An operation parameter named `format` or `json` keeps its name: the option is then `--output-format`, and there is no `--json`.
+* A failed operation exits with its error's exit code; an unknown format is a usage error, exit code 2.
+
+The runner needs to know whether its output is a terminal, and where bytes go.
+`UniApiCliRunner.forSystem(executor)` sets both up for a `main` method; tests pass them to the constructor.
+
+[[mcp]]
+== MCP
+
+* A result is JSON text by default, not `toString()`; a string result is its text, without JSON quotes.
+* If the result has more than one format, the tool gets an optional `format` argument, an enum of their names, described in `inputSchema`.
+It is `output_format` when the operation has a parameter named `format`, and it is not passed to the operation.
+* `image/*` formats become `image` content, other binary formats an embedded `resource` with a `blob`.
+* With MCP protocol 2025-06-18, JSON results can also go into `structuredContent`, with the result type as `outputSchema`.
+uni-api still speaks 2024-11-05; that upgrade is its own task.
+
+[[streaming]]
+== Streaming
+
+`streaming` stays as it is: Server-Sent Events on REST and NDJSON on the CLI, one item at a time.
+Per-item formats for streams are out of scope here.
+
+[[decisions]]
+== Decisions
+
+Taken 2026-12-10.
+
+. *REST drops the `{"value": …}` envelope.*
+It was why the server contradicted its own OpenAPI document, and a CSV or PDF body cannot have one.
+REST clients that read `.value` must read the body instead.
+. *An operation that declares no formats has JSON*, and the CLI's text view for free.
+The declared list is the contract that OpenAPI publishes, so it does not grow behind the author's back.
+. *The CLI default is that of `gh` and `kubectl`:* a table on a terminal; in a pipe, as `gh` does, tab-separated lines, and JSON only with `--json`.

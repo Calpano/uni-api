@@ -186,10 +186,10 @@ class ModelBuilderTest {
 
     @Nested class CoreBuilderTest {
         @Test void operationResult() {
-            OperationResult r = result(stringType().build()).streaming(true).contentType("text/plain").build();
+            OperationResult r = result(stringType().build()).streaming(true).format("text/plain").build();
             assertThat(r.type()).isInstanceOf(StringType.class);
             assertThat(r.streaming()).isTrue();
-            assertThat(r.contentType()).isEqualTo("text/plain");
+            assertThat(r.formats()).containsExactly(Formats.TEXT);
         }
 
         @Test void operationError_explicitFields() {

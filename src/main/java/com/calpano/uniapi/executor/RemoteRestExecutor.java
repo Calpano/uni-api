@@ -1,5 +1,8 @@
 package com.calpano.uniapi.executor;
 
+import com.calpano.uniapi.model.Formats;
+import com.calpano.uniapi.model.core.ResultFormat;
+import org.jspecify.annotations.Nullable;
 import com.calpano.uniapi.io.OpenApiImporter;
 import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.core.ApiDefinition;
@@ -127,8 +130,23 @@ public class RemoteRestExecutor implements IExecutor {
     @Override
     public ApiDefinition definition() { return definition; }
 
+    /** Returns the response body as a string, as the server sent it, asking for JSON. */
     @Override
     public ExecutionOutcome execute(Operation op, Map<String, Object> args) {
+        return send(op, args, null);
+    }
+
+    /**
+     * For a format uni-api renders, asks the server for JSON and returns the parsed value, so that
+     * the adapter can render it as CSV, a table, …. For one the server produces, asks for that media
+     * type and returns the body as it came, as {@link Rendered}.
+     */
+    @Override
+    public ExecutionOutcome execute(Operation op, Map<String, Object> args, ResultFormat format) {
+        return send(op, args, format);
+    }
+
+    private ExecutionOutcome send(Operation op, Map<String, Object> args, @Nullable ResultFormat format) {
         ResolvedOp r = resolvedOps.get(op.name());
         if (r == null) {
             return fail("UNKNOWN_OPERATION", "No HTTP mapping for operation: " + op.name(), null);
@@ -157,7 +175,8 @@ public class RemoteRestExecutor implements IExecutor {
             // ── build request ─────────────────────────────────────────────────
             HttpRequest.Builder req = HttpRequest.newBuilder()
                     .uri(URI.create(url))
-                    .header("Accept", "application/json");
+                    .header("Accept", format == null || format.producer() == ResultFormat.Producer.RENDERER
+                            ? "application/json" : format.mediaType());
 
             for (ResolvedParam rp : r.params()) {
                 if ("header".equals(rp.location()) && args.containsKey(rp.name())) {
@@ -181,13 +200,19 @@ public class RemoteRestExecutor implements IExecutor {
             }
 
             // ── execute & map response ────────────────────────────────────────
-            HttpResponse<String> resp = httpClient.send(
-                    req.build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<byte[]> resp = httpClient.send(
+                    req.build(), HttpResponse.BodyHandlers.ofByteArray());
+            String text = new String(resp.body(), StandardCharsets.UTF_8);
 
-            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
-                return new ExecutionOutcome.Success(resp.body());
-            }
-            return fail("HTTP_" + resp.statusCode(), resp.body(), resp.statusCode());
+            if (resp.statusCode() < 200 || resp.statusCode() >= 300)
+                return fail("HTTP_" + resp.statusCode(), text, resp.statusCode());
+            if (format == null) return new ExecutionOutcome.Success(text);
+            if (format.producer() == ResultFormat.Producer.RENDERER)
+                return new ExecutionOutcome.Success(text.isBlank() ? null : jsonMapper.readValue(text, Object.class));
+            String mediaType = resp.headers().firstValue("Content-Type").map(Formats::normalize)
+                    .orElse(format.mediaType());
+            return new ExecutionOutcome.Success(Formats.isText(mediaType)
+                    ? new Rendered(mediaType, text) : new Rendered(mediaType, resp.body()));
 
         } catch (Exception e) {
             return fail("HTTP_ERROR", e.getMessage(), null);

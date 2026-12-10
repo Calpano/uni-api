@@ -17,6 +17,10 @@ A class that implements `ApiDefinition` itself must implement it; `ApiDefinition
 * `ApiDefinition` also has `servers()`, `contact()` and `license()`, and `Operation` has `deprecated()`, each with a new record component.
 * `ParameterType` has `description()` and `withDescription(...)`, and every type record a new `description` component.
 * OpenAPI export and the live REST spec write OpenAPI 3.1.1 instead of 3.0.3.
+* `OperationResult.formats()` replaces `contentType()` and `acceptableContentTypes()`; the builder's `contentType(…)` and `acceptableContentType(…)` become `format(…)`.
+JSON written before 2.0.0 still reads, but its content types are dropped.
+* REST answers with the result itself, in the negotiated format, instead of `{"value": …}`; an operation without a result answers 204.
+* The CLI exits with an operation error's exit code instead of 0, and shows a structured result as a table or tab-separated lines instead of Java's `toString()`.
 
 === Added
 
@@ -33,6 +37,12 @@ OpenAPI import and export keep them; the live REST spec shows them, after its ow
 * Schema descriptions: every type can have a description (`description(...)` on the type builders, `withDescription(...)` on any type, `ApiDefinition.descriptionOf(type)`).
 OpenAPI import and export keep them, also next to a `$ref`; MCP tool schemas and CLI help show a parameter's description, else its type's.
 MCP tool schemas now include parameter descriptions at all.
+* Content negotiation (link:doc/content-negotiation.adoc[design]): a result lists its formats, the default first.
+uni-api renders JSON, YAML, NDJSON, CSV, TSV and a text view from the value; the operation writes others, such as PDF or PNG, and learns the chosen one through `IExecutor.execute(op, args, format)`.
+REST negotiates with `Accept` (406, `Vary: Accept`); the CLI has `--format` and `--json`, and by default a table on a terminal and tab-separated lines in a pipe, as `gh` does; MCP tools get a `format` argument, with images as `image` and other binaries as `resource` content.
+OpenAPI import and export keep every response media type with its own schema.
+`RemoteRestExecutor` forwards the chosen media type.
+`UniApiCliRunner.forSystem(executor)` sets up a CLI for `main`.
 * OpenAPI 3.1 export: `OpenApiExporter` and the live REST spec write 3.1.1, which also makes `mutualTLS` security schemes valid and keeps a license's SPDX `identifier`.
 * `McpStreamableServer` and `McpSseServer` have `start(host, port)`, to bind `127.0.0.1` only.
 * Apache License 2.0, copyright IT-Beratung Dr. Max Völkel: `LICENSE`, `NOTICE`, and the license in the pom.

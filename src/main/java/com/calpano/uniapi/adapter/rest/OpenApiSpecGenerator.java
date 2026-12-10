@@ -9,6 +9,8 @@ import com.calpano.uniapi.model.core.ContactInfo;
 import com.calpano.uniapi.model.core.LicenseInfo;
 import com.calpano.uniapi.model.core.Operation;
 import com.calpano.uniapi.model.core.OperationGroup;
+import com.calpano.uniapi.model.core.OperationResult;
+import com.calpano.uniapi.model.core.ResultFormat;
 import com.calpano.uniapi.model.core.ServerInfo;
 import com.calpano.uniapi.model.param.ArrayType;
 import com.calpano.uniapi.model.param.BinaryType;
@@ -156,7 +158,17 @@ public class OpenApiSpecGenerator {
         }
 
         Map<String, Object> responses = new LinkedHashMap<>();
-        responses.put("200", Map.of("description", "Success"));
+        OperationResult result = op.result();
+        if (result == null) {
+            responses.put("204", Map.of("description", "Success, no content"));
+        } else {
+            // The body is the result itself, in the format negotiated with Accept
+            Map<String, Object> content = new LinkedHashMap<>();
+            for (ResultFormat f : result.formats())
+                content.put(f.mediaType(), Map.of("schema", typeToSchema(f.type() != null ? f.type() : result.type())));
+            responses.put("200", Map.of("description", "Success", "content", content));
+            responses.put("406", Map.of("description", "None of the media types the Accept header allows"));
+        }
         for (var error : op.errors()) {
             int status = error.resolvedHttpStatus();
             responses.put(String.valueOf(status), Map.of("description", error.message()));

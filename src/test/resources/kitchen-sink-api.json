@@ -11,8 +11,11 @@
         "@type" : "string",
         "enumValues" : [ ]
       },
-      "contentType" : "text/plain",
-      "acceptableContentTypes" : [ ],
+      "formats" : [ {
+        "mediaType" : "text/plain",
+        "name" : "text",
+        "producer" : "RENDERER"
+      } ],
       "streaming" : false
     },
     "errors" : [ ],
@@ -45,8 +48,11 @@
         "required" : [ ],
         "additionalProperties" : false
       },
-      "contentType" : "application/json",
-      "acceptableContentTypes" : [ ],
+      "formats" : [ {
+        "mediaType" : "application/json",
+        "name" : "json",
+        "producer" : "RENDERER"
+      } ],
       "streaming" : false
     },
     "errors" : [ {
@@ -92,8 +98,11 @@
         "@type" : "string",
         "enumValues" : [ ]
       },
-      "contentType" : "text/plain",
-      "acceptableContentTypes" : [ ],
+      "formats" : [ {
+        "mediaType" : "text/plain",
+        "name" : "text",
+        "producer" : "RENDERER"
+      } ],
       "streaming" : true
     },
     "errors" : [ {
@@ -198,8 +207,15 @@
           "required" : [ "artifactId", "size" ],
           "additionalProperties" : false
         },
-        "contentType" : "application/json",
-        "acceptableContentTypes" : [ "application/xml" ],
+        "formats" : [ {
+          "mediaType" : "application/json",
+          "name" : "json",
+          "producer" : "RENDERER"
+        }, {
+          "mediaType" : "application/xml",
+          "name" : "xml",
+          "producer" : "OPERATION"
+        } ],
         "streaming" : false
       },
       "errors" : [ {
@@ -363,8 +379,11 @@
           },
           "minItems" : 0
         },
-        "contentType" : "application/json",
-        "acceptableContentTypes" : [ ],
+        "formats" : [ {
+          "mediaType" : "application/json",
+          "name" : "json",
+          "producer" : "RENDERER"
+        } ],
         "streaming" : false
       },
       "errors" : [ {
@@ -407,8 +426,11 @@
         "type" : {
           "@type" : "streamOut"
         },
-        "contentType" : "application/octet-stream",
-        "acceptableContentTypes" : [ ],
+        "formats" : [ {
+          "mediaType" : "application/octet-stream",
+          "name" : "binary",
+          "producer" : "OPERATION"
+        } ],
         "streaming" : true
       },
       "errors" : [ {
@@ -501,8 +523,11 @@
             "required" : [ ],
             "additionalProperties" : false
           },
-          "contentType" : "application/json",
-          "acceptableContentTypes" : [ ],
+          "formats" : [ {
+            "mediaType" : "application/json",
+            "name" : "json",
+            "producer" : "RENDERER"
+          } ],
           "streaming" : false
         },
         "errors" : [ {
@@ -572,8 +597,11 @@
           "type" : {
             "@type" : "streamOut"
           },
-          "contentType" : "application/octet-stream",
-          "acceptableContentTypes" : [ ],
+          "formats" : [ {
+            "mediaType" : "application/octet-stream",
+            "name" : "binary",
+            "producer" : "OPERATION"
+          } ],
           "streaming" : true
         },
         "errors" : [ {
@@ -725,8 +753,11 @@
           "required" : [ "runId" ],
           "additionalProperties" : false
         },
-        "contentType" : "application/json",
-        "acceptableContentTypes" : [ ],
+        "formats" : [ {
+          "mediaType" : "application/json",
+          "name" : "json",
+          "producer" : "RENDERER"
+        } ],
         "streaming" : false
       },
       "errors" : [ {
@@ -855,8 +886,11 @@
           "required" : [ ],
           "additionalProperties" : false
         },
-        "contentType" : "text/event-stream",
-        "acceptableContentTypes" : [ ],
+        "formats" : [ {
+          "mediaType" : "text/event-stream",
+          "name" : "events",
+          "producer" : "OPERATION"
+        } ],
         "streaming" : true
       },
       "errors" : [ {
@@ -975,8 +1009,11 @@
           "required" : [ ],
           "additionalProperties" : false
         },
-        "contentType" : "application/json",
-        "acceptableContentTypes" : [ ],
+        "formats" : [ {
+          "mediaType" : "application/json",
+          "name" : "json",
+          "producer" : "RENDERER"
+        } ],
         "streaming" : false
       },
       "errors" : [ {

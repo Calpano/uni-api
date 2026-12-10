@@ -128,7 +128,7 @@ class OpenApiRoundTripTest {
         void successResponse() {
             Operation getOrder = findUniOp(uniApi, "getOrder");
             assertThat(getOrder.result()).isNotNull();
-            assertThat(getOrder.result().contentType()).isEqualTo("application/json");
+            assertThat(getOrder.result().defaultFormat().mediaType()).isEqualTo("application/json");
             assertThat(uniApi.resolve(getOrder.result().type())).isInstanceOf(ObjectType.class);
         }
 
@@ -239,6 +239,28 @@ class OpenApiRoundTripTest {
         }
 
         @Test
+        @DisplayName("Content negotiation: every response media type survives, each with its own schema")
+        void contentNegotiation() {
+            OperationResult listOrders = findUniOp(uniApi, "listOrders").result();
+            assertThat(listOrders.formats().stream().map(ResultFormat::mediaType).toList())
+                    .containsExactly("application/json", "text/csv", "application/xml").inOrder();
+            // JSON of the result type is rendered by uni-api; CSV (a string) and XML are the server's
+            assertThat(listOrders.defaultFormat().producer()).isEqualTo(ResultFormat.Producer.RENDERER);
+            ResultFormat csv = listOrders.formats().get(1);
+            assertThat(csv.producer()).isEqualTo(ResultFormat.Producer.OPERATION);
+            assertThat(csv.type()).isInstanceOf(StringType.class);
+            assertThat(listOrders.formats().get(2).type()).isNull();   // same schema as the result
+
+            var content = reExported.getPaths().values().stream()
+                    .map(PathItem::getGet).filter(Objects::nonNull)
+                    .filter(o -> "listOrders".equals(o.getOperationId())).findFirst().orElseThrow()
+                    .getResponses().get("200").getContent();
+            assertThat(content.keySet()).containsExactly("application/json", "text/csv", "application/xml").inOrder();
+            assertThat(content.get("text/csv").getSchema().getType()).isEqualTo("string");
+            assertThat(content.get("application/xml").getSchema().getType()).isEqualTo("array");
+        }
+
+        @Test
         @DisplayName("Named schemas: components/schemas become named types, $refs become TypeRefs, and back")
         void namedSchemas() {
             assertThat(uniApi.types().keySet()).containsAtLeast("Order", "NewOrder");
@@ -345,20 +367,6 @@ class OpenApiRoundTripTest {
             assertWithMessage("response headers should be lost")
                     .that(notFound == null || notFound.getHeaders() == null
                             || notFound.getHeaders().isEmpty()).isTrue();
-        }
-
-        @Test
-        @DisplayName("LOST: content-negotiation schemas — text/csv and application/xml schemas absent")
-        void contentNegotiationSchemasLost() {
-            // listOrders has 3 response content types. After import, acceptableContentTypes keeps
-            // the extra type strings but without schemas. Re-export emits them with the SAME schema
-            // as the primary type (not their original schemas).
-            Operation listOrders = findUniOp(uniApi, "listOrders");
-            assertWithMessage("acceptableContentTypes should have text/csv and application/xml")
-                    .that(listOrders.result().acceptableContentTypes())
-                    .containsAtLeast("text/csv", "application/xml");
-            // But in the UniAPI model there is no per-content-type schema — only one ParameterType
-            // for the whole result. The distinction between JSON array schema vs CSV string is lost.
         }
 
         @Test

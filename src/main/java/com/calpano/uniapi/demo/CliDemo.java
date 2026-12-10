@@ -16,10 +16,7 @@ import java.io.PrintWriter;
  */
 public class CliDemo {
     public static void main(String[] args) {
-        UniApiCliRunner cli = new UniApiCliRunner(
-                new KitchenSinkExecutor(),
-                new PrintWriter(System.out, true),
-                new PrintWriter(System.err, true));
+        UniApiCliRunner cli = UniApiCliRunner.forSystem(new KitchenSinkExecutor());
         int exit = cli.run(args);
         System.exit(exit);
     }

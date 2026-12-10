@@ -102,8 +102,7 @@ interface Operation <<core>> {
 
 interface OperationResult <<result>> {
   type: ParameterType
-  contentType: Optional<String>
-  acceptableContentTypes: List<String>
+  formats: List<ResultFormat>
   streaming: boolean
 }
 
@@ -248,8 +247,7 @@ Describes what a successful operation returns.
 | Field | Description
 
 | `type` | The value type returned (see <<type-system>>).
-| `contentType` | Default MIME type for the response (e.g. `application/json`, `text/plain`).
-| `acceptableContentTypes` | If non-empty, enables content negotiation: REST honors `Accept`, CLI generates `--format`.
+| `formats` | The formats the result can be returned in, the default first: rendered by uni-api (JSON, YAML, NDJSON, CSV, TSV, text) or produced by the operation (PDF, images, Markdown, …). See link:content-negotiation.adoc[content negotiation].
 | `streaming` | `true` if the result is a stream of values rather than a single value.
 |===
 
@@ -258,9 +256,9 @@ Describes what a successful operation returns.
 |===
 | Transport | Mapping
 
-| REST | `type` → response body schema; `contentType` → `Content-Type`; `acceptableContentTypes` → multiple `content` entries in OpenAPI responses, negotiated via `Accept` header; `streaming=true` → `Transfer-Encoding: chunked` or `text/event-stream`
-| CLI | `type` → stdout content; `acceptableContentTypes` → auto-generated `--format json\|csv\|…` flag; `streaming=true` → line-by-line NDJSON output
-| MCP | `type` → `content[].text` (or `.image` / `.resource`); `acceptableContentTypes` → ignored (always JSON/text in `content[]`); `streaming=true` → `notifications/progress` events + final result
+| REST | `type` → response body schema; `formats` → one `content` entry each in OpenAPI responses, negotiated via the `Accept` header, 406 when none fits; `streaming=true` → `Transfer-Encoding: chunked` or `text/event-stream`
+| CLI | `type` → stdout content; `formats` → `--format json\|csv\|…` and `--json`, else a text view: aligned on a terminal, tab-separated in a pipe; `streaming=true` → line-by-line NDJSON output
+| MCP | `type` → `content[].text` (or `.image` / `.resource`); `formats` → an optional `format` argument, JSON by default; `streaming=true` → `notifications/progress` events + final result
 |===
 
 === OperationError
@@ -983,7 +981,7 @@ The capabilities are derived from the `ApiDefinition`:
 | `Operation.httpMethod` | HTTP verb | No effect (verb is the subcommand itself) | No effect (all tools are equivalent)
 | `Operation.callbacks` | OpenAPI `callbacks` (webhooks) | No equivalent | No equivalent; LLM polls
 | `OperationResult` | Response body + `Content-Type` | stdout + `--format` | `content[]` array
-| `OperationResult.acceptableContentTypes` | `content` entries negotiated via `Accept` header | Auto-generated `--format` flag | Ignored; always `content[].text`
+| `OperationResult.formats` | `content` entries negotiated via `Accept` header | `--format` and `--json`; a text view by default | `format` argument; `text`, `image` or `resource` content
 | `OperationResult.streaming` | `text/event-stream` or chunked | NDJSON line-by-line stdout | `notifications/progress` + final result
 | `OperationError` | HTTP status code + error body | Exit code + stderr message | `isError: true` + `content[].text`
 | `ErrorCategory` | Default HTTP status via `resolvedHttpStatus()` | Default exit code via `resolvedExitCode()` | Binary `isError`; `code` in text

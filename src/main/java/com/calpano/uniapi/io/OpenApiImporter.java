@@ -1,6 +1,7 @@
 package com.calpano.uniapi.io;
 
 import com.calpano.uniapi.model.AuthBuilder;
+import com.calpano.uniapi.model.Formats;
 import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.ParamBuilder;
 import com.calpano.uniapi.model.auth.*;
@@ -417,21 +418,37 @@ public class OpenApiImporter {
         if (response.getContent() == null || response.getContent().isEmpty()) return null;
 
         Map.Entry<String, MediaType> first = response.getContent().entrySet().iterator().next();
-        String contentType = first.getKey();
+        String contentType = Formats.normalize(first.getKey());
         Schema<?> schema = first.getValue().getSchema();
         ParameterType type = schema != null ? schemaToType(ctx, schema) : ParamBuilder.stringType().build();
 
-        boolean streaming = "text/event-stream".equals(contentType)
-                || "application/x-ndjson".equals(contentType)
-                || "application/octet-stream".equals(contentType);
+        boolean streaming = OpenApiExporter.STREAM_TYPES.contains(contentType);
+        ModelBuilder.OperationResultBuilder b = ModelBuilder.result(type).streaming(streaming);
 
-        ModelBuilder.OperationResultBuilder b = ModelBuilder.result(type)
-                .contentType(contentType)
-                .streaming(streaming);
-
-        // Remaining content types → acceptable types for content negotiation
-        response.getContent().keySet().stream().skip(1).forEach(b::acceptableContentType);
+        // One format per media type. JSON and YAML of the result type itself are rendered by uni-api;
+        // every other one, CSV included, is what the server behind the spec writes, with its own schema
+        Set<String> names = new HashSet<>(), mediaTypes = new HashSet<>();
+        for (Map.Entry<String, MediaType> e : response.getContent().entrySet()) {
+            String mt = Formats.normalize(e.getKey());
+            if (!mt.matches("[\\w.+-]+/[\\w.+-]+") || !mediaTypes.add(mt)) continue;   // */*, duplicates
+            Schema<?> s = e.getValue().getSchema();
+            ParameterType own = s != null ? schemaToType(ctx, s) : null;
+            boolean sameType = own == null || own.equals(type);
+            Formats.Rendering rendering = Formats.renderingOf(mt);
+            String name = uniqueName(Formats.nameOf(mt), names);
+            if (sameType && !(type instanceof BinaryType)
+                    && (rendering == Formats.Rendering.JSON || rendering == Formats.Rendering.YAML))
+                b.format(Formats.rendered(mt, name));
+            else
+                b.format(Formats.produced(mt, name, sameType ? null : own));
+        }
         return b.build();
+    }
+
+    private static String uniqueName(String name, Set<String> taken) {
+        String n = name;
+        for (int i = 2; !taken.add(n); i++) n = name + "-" + i;
+        return n;
     }
 
     private static OperationError convertErrorResponse(int code, ApiResponse response) {

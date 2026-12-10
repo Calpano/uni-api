@@ -24,6 +24,7 @@ class RemoteRestExecutorTest {
     // ── mock remote API ───────────────────────────────────────────────────────
 
     private static Javalin mockServer;
+    private static volatile String lastAccept;
     private static int port;
 
     @BeforeAll
@@ -50,10 +51,12 @@ class RemoteRestExecutorTest {
                 ctx.json(Map.of("result", a + b));
             });
 
-            // GET /users/{id}  →  {"id":"42","name":"User 42"}
+            // GET /users/{id}  →  {"id":"42","name":"User 42"}, or as CSV when asked for it
             cfg.routes.get("/users/{id}", ctx -> {
                 String id = ctx.pathParam("id");
-                ctx.json(Map.of("id", id, "name", "User " + id));
+                lastAccept = ctx.header("Accept");
+                if ("text/csv".equals(lastAccept)) ctx.contentType("text/csv").result("id,name\n" + id + ",User " + id + "\n");
+                else ctx.json(Map.of("id", id, "name", "User " + id));
             });
 
             // PUT /users/{id}  body:{"name":"..."}  →  {"id":"...","name":"..."}
@@ -268,6 +271,25 @@ class RemoteRestExecutorTest {
         var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("id", "42"));
         assertThat(result.value().toString()).contains("\"id\"");
         assertThat(result.value().toString()).contains("42");
+    }
+
+    @Test
+    void aRenderedFormatAsksForJsonAndReturnsTheParsedValue() {
+        var ex = executor();
+        var op = findOp(ex, "getUser");
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("id", "42"), com.calpano.uniapi.model.Formats.TEXT);
+        assertThat(lastAccept).isEqualTo("application/json");
+        assertThat(result.value()).isEqualTo(Map.of("id", "42", "name", "User 42"));
+    }
+
+    @Test
+    void aProducedFormatIsForwardedAndPassedThrough() {
+        var ex = executor();
+        var op = findOp(ex, "getUser");
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("id", "7"),
+                com.calpano.uniapi.model.Formats.produced("text/csv"));
+        assertThat(lastAccept).isEqualTo("text/csv");
+        assertThat(result.value()).isEqualTo(new Rendered("text/csv", "id,name\n7,User 7\n"));
     }
 
     // ── PUT with path param + body ────────────────────────────────────────────

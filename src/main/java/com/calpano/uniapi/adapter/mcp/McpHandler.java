@@ -1,5 +1,12 @@
 package com.calpano.uniapi.adapter.mcp;
 
+import com.calpano.uniapi.format.FormatNegotiator;
+import com.calpano.uniapi.format.ResultOutput;
+import com.calpano.uniapi.format.ResultRenderer;
+import com.calpano.uniapi.model.Formats;
+import com.calpano.uniapi.model.core.OperationResult;
+import com.calpano.uniapi.model.core.ResultFormat;
+import java.util.Base64;
 import org.jspecify.annotations.Nullable;
 import com.calpano.uniapi.executor.ExecutionOutcome;
 import com.calpano.uniapi.executor.IExecutor;
@@ -118,11 +125,24 @@ public class McpHandler {
             return buildSuccessResponse(id, result);
         }
 
+        // The format argument chooses the result format; it is not an argument of the operation
+        OperationResult opResult = operation.result();
+        String formatArg = opResult != null ? formatArgument(operation) : null;
+        ResultFormat format = opResult != null ? opResult.defaultFormat() : null;
+        if (formatArg != null && arguments != null && arguments.hasNonNull(formatArg)) {
+            String asked = arguments.get(formatArg).asText();
+            format = FormatNegotiator.byName(asked, opResult.formats()).orElse(null);
+            if (format == null)
+                return toolError(id, "Unknown format '" + asked + "'; choose one of: "
+                        + String.join(", ", opResult.formats().stream().map(ResultFormat::name).toList()));
+        }
+
         Map<String, Object> args = new HashMap<>();
         if (arguments != null && arguments.isObject()) {
             Iterator<Map.Entry<String, JsonNode>> fields = arguments.fields();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
+                if (entry.getKey().equals(formatArg)) continue;
                 JsonNode val = entry.getValue();
                 if (val.isTextual()) {
                     args.put(entry.getKey(), val.asText());
@@ -136,23 +156,67 @@ public class McpHandler {
             }
         }
 
-        ExecutionOutcome outcome = executor.execute(operation, args);
+        ExecutionOutcome outcome = format != null
+                ? executor.execute(operation, args, format)
+                : executor.execute(operation, args);
 
+        if (outcome instanceof ExecutionOutcome.Failure failure)
+            return toolError(id, "Error [" + failure.error().code() + "]: " + failure.error().message());
+        Object value = ((ExecutionOutcome.Success) outcome).value();
+
+        ObjectNode item = mapper.createObjectNode();
+        if (format == null) {
+            item.put("type", "text");
+            item.put("text", value != null ? value.toString() : "");
+        } else {
+            ResultOutput output;
+            try {
+                // A string is text as it is; JSON would only put quotes around it
+                output = value instanceof CharSequence cs && !(format.producer() == ResultFormat.Producer.OPERATION)
+                        && Formats.renderingOf(format.mediaType()) == Formats.Rendering.JSON
+                        ? new ResultOutput(format.mediaType(), cs.toString(), null)
+                        : ResultOutput.of(operation, format, value, executor.definition(), ResultRenderer.Audience.PROGRAM);
+            } catch (RuntimeException e) {
+                return toolError(id, "Error [RESULT_FORMAT]: " + e.getMessage());
+            }
+            if (output.isText()) {
+                item.put("type", "text");
+                item.put("text", output.text());
+            } else if (output.mediaType().startsWith("image/")) {
+                item.put("type", "image");
+                item.put("data", Base64.getEncoder().encodeToString(output.bytes()));
+                item.put("mimeType", output.mediaType());
+            } else {
+                item.put("type", "resource");
+                ObjectNode resource = item.putObject("resource");
+                resource.put("uri", "uniapi:result/" + operation.name() + "." + format.name());
+                resource.put("mimeType", output.mediaType());
+                resource.put("blob", Base64.getEncoder().encodeToString(output.bytes()));
+            }
+        }
         ObjectNode result = mapper.createObjectNode();
-        ArrayNode content = mapper.createArrayNode();
+        result.set("content", mapper.createArrayNode().add(item));
+        result.put("isError", false);
+        return buildSuccessResponse(id, result);
+    }
+
+    private String toolError(JsonNode id, String message) {
+        ObjectNode result = mapper.createObjectNode();
         ObjectNode item = mapper.createObjectNode();
         item.put("type", "text");
-
-        if (outcome instanceof ExecutionOutcome.Success success) {
-            item.put("text", success.value() != null ? success.value().toString() : "");
-            result.put("isError", false);
-        } else if (outcome instanceof ExecutionOutcome.Failure failure) {
-            item.put("text", "Error [" + failure.error().code() + "]: " + failure.error().message());
-            result.put("isError", true);
-        }
-        content.add(item);
-        result.set("content", content);
+        item.put("text", message);
+        result.set("content", mapper.createArrayNode().add(item));
+        result.put("isError", true);
         return buildSuccessResponse(id, result);
+    }
+
+    /**
+     * The name of the argument that chooses the result format, when the result has more than one:
+     * {@code format}, or {@code output_format} if the operation has a parameter named format.
+     */
+    static @Nullable String formatArgument(Operation op) {
+        if (op.result() == null || op.result().formats().size() < 2) return null;
+        return op.params().stream().anyMatch(p -> p.name().equals("format")) ? "output_format" : "format";
     }
 
     private ObjectNode buildInputSchema(ApiDefinition def, Operation op) {
@@ -180,6 +244,16 @@ public class McpHandler {
                 describe(propNode, describedBy(def, positional.description(), positional.type()));
                 properties.set(key, propNode);
             }
+        }
+
+        String formatArg = formatArgument(op);
+        if (formatArg != null) {
+            ObjectNode f = mapper.createObjectNode();
+            f.put("type", "string");
+            ArrayNode names = f.putArray("enum");
+            op.result().formats().forEach(fmt -> names.add(fmt.name()));
+            f.put("description", "Format of the result; default " + op.result().defaultFormat().name() + ".");
+            properties.set(formatArg, f);
         }
 
         schema.set("properties", properties);

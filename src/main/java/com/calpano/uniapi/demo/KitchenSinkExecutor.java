@@ -47,13 +47,13 @@ public class KitchenSinkExecutor implements IExecutor {
 
         Operation ping = ModelBuilder.operation("ping")
                 .description("Returns 'pong' — use this to verify connectivity")
-                .result(ModelBuilder.result(stringType).contentType("text/plain").build())
+                .result(ModelBuilder.result(stringType).format("text/plain").build())
                 .build();
 
         Operation echo = ModelBuilder.operation("echo")
                 .description("Echoes the positional text argument back to the caller")
                 .param(ParamBuilder.positional(0, stringType).name("text").description("Text to echo").build())
-                .result(ModelBuilder.result(stringType).contentType("text/plain").build())
+                .result(ModelBuilder.result(stringType).format("text/plain").build())
                 .build();
 
         Operation format = ModelBuilder.operation("format")
@@ -62,42 +62,42 @@ public class KitchenSinkExecutor implements IExecutor {
                 .param(ParamBuilder.flag("uppercase").shortAlias("u").description("Convert to upper case").build())
                 .param(ParamBuilder.list("prefixes", stringType).shortAlias("p").description("Strings to prepend").build())
                 .param(ParamBuilder.single("style", styleType).shortAlias("s").description("Output style: plain, markdown, html").build())
-                .result(ModelBuilder.result(stringType).contentType("text/plain").build())
+                .result(ModelBuilder.result(stringType).format("text/plain").build())
                 .build();
 
         Operation add = ModelBuilder.operation("add")
                 .description("Adds two numbers")
                 .param(ParamBuilder.positional(0, numberType).name("a").description("First operand").build())
                 .param(ParamBuilder.positional(1, numberType).name("b").description("Second operand").build())
-                .result(ModelBuilder.result(numberType).contentType("text/plain").build())
+                .result(ModelBuilder.result(numberType).format("text/plain").build())
                 .build();
 
         Operation power = ModelBuilder.operation("power")
                 .description("Raises base to exp (integer exponentiation)")
                 .param(ParamBuilder.single("base", intType).description("Base value").build())
                 .param(ParamBuilder.single("exp", intType).description("Exponent (default 1)").build())
-                .result(ModelBuilder.result(intType).contentType("text/plain").build())
+                .result(ModelBuilder.result(intType).format("text/plain").build())
                 .build();
 
         Operation hash = ModelBuilder.operation("hash")
                 .description("Hashes base64-encoded bytes using the given algorithm")
                 .param(ParamBuilder.single("data", blobType).description("Base64-encoded bytes to hash").build())
                 .param(ParamBuilder.single("algorithm", algType).description("Hash algorithm: md5, sha1, sha256").build())
-                .result(ModelBuilder.result(stringType).contentType("text/plain").build())
+                .result(ModelBuilder.result(stringType).format("text/plain").build())
                 .build();
 
         Operation upload = ModelBuilder.operation("upload")
                 .description("Simulates uploading base64-encoded content with a filename")
                 .param(ParamBuilder.single("content", blobType).description("Base64-encoded file content").build())
                 .param(ParamBuilder.single("filename", stringType).description("Target filename").build())
-                .result(ModelBuilder.result(stringType).contentType("text/plain").build())
+                .result(ModelBuilder.result(stringType).format("text/plain").build())
                 .build();
 
         Operation validate = ModelBuilder.operation("validate")
                 .description("Validates that a secret token grants the requested scope")
                 .param(ParamBuilder.single("token", secretType).description("Secret token to validate").build())
                 .param(ParamBuilder.single("scope", stringType).description("Required scope").build())
-                .result(ModelBuilder.result(stringType).contentType("text/plain").build())
+                .result(ModelBuilder.result(stringType).format("text/plain").build())
                 .error(ModelBuilder.error("AUTH_FAILED", "Token does not grant scope")
                         .category(ErrorCategory.UNAUTHORIZED).build())
                 .build();

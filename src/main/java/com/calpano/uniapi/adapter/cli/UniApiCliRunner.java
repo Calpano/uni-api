@@ -6,6 +6,12 @@ import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
 import com.calpano.uniapi.model.core.OperationError;
 import com.calpano.uniapi.model.core.OperationGroup;
+import com.calpano.uniapi.model.core.OperationResult;
+import com.calpano.uniapi.model.core.ResultFormat;
+import com.calpano.uniapi.model.Formats;
+import com.calpano.uniapi.format.FormatNegotiator;
+import com.calpano.uniapi.format.ResultOutput;
+import com.calpano.uniapi.format.ResultRenderer;
 import com.calpano.uniapi.model.param.ArrayType;
 import com.calpano.uniapi.model.param.BlobType;
 import com.calpano.uniapi.model.param.BooleanType;
@@ -33,10 +39,14 @@ import picocli.CommandLine.Model.PositionalParamSpec;
 
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.PrintWriter;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import org.jspecify.annotations.Nullable;
 
 public class UniApiCliRunner {
 
@@ -45,16 +55,40 @@ public class UniApiCliRunner {
     private final PrintWriter err;
     /** Used to resolve {@code -} (stdin sentinel) for {@link StreamInType} parameters. */
     private final InputStream in;
+    /** Whether {@code out} is a terminal: then results are shown for people, else for programs. */
+    private final boolean terminal;
+    /** Where binary results go; {@code out} is a character stream and would corrupt them. */
+    private final @Nullable OutputStream bytesOut;
 
+    /** On {@code System.in}, with {@code out} a terminal when this JVM has a console. */
     public UniApiCliRunner(IExecutor executor, PrintWriter out, PrintWriter err) {
         this(executor, out, err, System.in);
     }
 
     public UniApiCliRunner(IExecutor executor, PrintWriter out, PrintWriter err, InputStream in) {
+        this(executor, out, err, in, System.console() != null, null);
+    }
+
+    /**
+     * @param terminal whether {@code out} is a terminal; decides the default view of a result, see
+     *                 {@link #resultFormatFor}
+     * @param bytesOut where binary results go, the stream under {@code out}; without it the CLI
+     *                 refuses binary results
+     */
+    public UniApiCliRunner(IExecutor executor, PrintWriter out, PrintWriter err, InputStream in,
+                           boolean terminal, @Nullable OutputStream bytesOut) {
         this.executor = executor;
         this.out = out;
         this.err = err;
         this.in = in;
+        this.terminal = terminal;
+        this.bytesOut = bytesOut;
+    }
+
+    /** A runner on {@code System.in}, {@code System.out} and {@code System.err}, as a {@code main} method wants it. */
+    public static UniApiCliRunner forSystem(IExecutor executor) {
+        return new UniApiCliRunner(executor, new PrintWriter(System.out, true), new PrintWriter(System.err, true),
+                System.in, System.console() != null, System.out);
     }
 
     public int run(String... args) {
@@ -100,19 +134,56 @@ public class UniApiCliRunner {
 
     private CommandSpec buildSubcommand(ApiDefinition def, Operation op) {
         Map<String, Object> argsMap = new HashMap<>();
+        String[] formatName = {null};   // --format or --json; kept apart from the operation's arguments
+        CommandSpec[] self = {null};
 
-        Runnable runnable = () -> {
-            ExecutionOutcome outcome = executor.execute(op, argsMap);
-            if (outcome instanceof ExecutionOutcome.Success(Object value)) {
-                writeResult(value.toString());
-                out.flush();
-            } else if (outcome instanceof ExecutionOutcome.Failure(OperationError error)) {
+        Callable<Integer> command = () -> {
+            ResultFormat format = null;
+            if (op.result() != null) {
+                List<ResultFormat> formats = cliFormats(op.result());
+                format = formatName[0] == null ? resultFormatFor(op.result())
+                        : FormatNegotiator.byName(formatName[0], formats).orElseThrow(() ->
+                                new CommandLine.ParameterException(self[0].commandLine(), "Unknown format '"
+                                        + formatName[0] + "'; choose one of: " + names(formats)));
+                if (terminal && !Formats.isText(format.mediaType()))
+                    throw new CommandLine.ParameterException(self[0].commandLine(), "The " + format.name()
+                            + " result is binary and would garble the terminal: redirect it to a file (> out."
+                            + format.name() + ")");
+            }
+            ExecutionOutcome outcome = format != null
+                    ? executor.execute(op, argsMap, format)
+                    : executor.execute(op, argsMap);
+            if (outcome instanceof ExecutionOutcome.Failure(OperationError error)) {
                 err.println("Error [" + error.code() + "]: " + error.message());
                 err.flush();
+                return error.resolvedExitCode();
             }
+            Object value = ((ExecutionOutcome.Success) outcome).value();
+            if (format == null) {
+                if (value != null) writeResult(value.toString());
+                out.flush();
+                return 0;
+            }
+            ResultOutput output = ResultOutput.of(op, format, value, def,
+                    terminal ? ResultRenderer.Audience.TERMINAL : ResultRenderer.Audience.PROGRAM);
+            if (output.isText()) {
+                writeResult(output.text());
+                out.flush();
+            } else {
+                if (bytesOut == null) {
+                    err.println("Error: the " + format.name() + " result is binary, and this CLI writes only text");
+                    err.flush();
+                    return 1;
+                }
+                out.flush();
+                bytesOut.write(output.bytes());
+                bytesOut.flush();
+            }
+            return 0;
         };
 
-        CommandSpec subSpec = CommandSpec.wrapWithoutInspection(runnable);
+        CommandSpec subSpec = CommandSpec.wrapWithoutInspection(command);
+        self[0] = subSpec;
         subSpec.name(op.name()).mixinStandardHelpOptions(true);
         if (op.description() != null) subSpec.usageMessage().description(op.description());
 
@@ -197,7 +268,72 @@ public class UniApiCliRunner {
             }
         }
 
+        if (op.result() != null) addFormatOptions(subSpec, op, formatName);
         return subSpec;
+    }
+
+    // ── Result formats ────────────────────────────────────────────────────────
+
+    /** The formats the CLI offers: the declared ones, and the text view, which every CLI result has. */
+    static List<ResultFormat> cliFormats(OperationResult result) {
+        List<ResultFormat> formats = new ArrayList<>(result.formats());
+        if (formats.stream().noneMatch(f -> f.name().equals(Formats.TEXT.name())
+                || f.mediaType().equals(Formats.TEXT.mediaType())))
+            formats.add(Formats.TEXT);
+        return formats;
+    }
+
+    /**
+     * The format without {@code --format}, as {@code gh} and {@code kubectl} choose it: when uni-api
+     * renders the default format, the text view, which is aligned for a terminal and tab-separated
+     * for a pipe; otherwise the default format the operation produces, a Markdown report say.
+     * {@code --json} is how a script asks for JSON.
+     */
+    private ResultFormat resultFormatFor(OperationResult result) {
+        ResultFormat dflt = result.defaultFormat();
+        if (dflt.producer() == ResultFormat.Producer.OPERATION) return dflt;
+        return cliFormats(result).stream()
+                .filter(f -> f.mediaType().equals(Formats.TEXT.mediaType()) || f.name().equals(Formats.TEXT.name()))
+                .findFirst().orElse(dflt);
+    }
+
+    /**
+     * {@code --format <name>} and {@code --json}. An operation parameter of the same name keeps it:
+     * then the option is {@code --output-format}, and there is no {@code --json}.
+     */
+    private void addFormatOptions(CommandSpec spec, Operation op, String[] formatName) {
+        List<ResultFormat> formats = cliFormats(op.result());
+        if (formats.size() < 2) return;
+        boolean formatTaken = op.params().stream().anyMatch(p -> p.name().equals("format"));
+        boolean jsonTaken = op.params().stream().anyMatch(p -> p.name().equals("json"));
+        String dflt = op.result().defaultFormat().producer() == ResultFormat.Producer.RENDERER
+                ? "text (aligned on a terminal, tab-separated in a pipe)" : op.result().defaultFormat().name();
+        spec.add(OptionSpec.builder(formatTaken ? "--output-format" : "--format")
+                .type(String.class)
+                .paramLabel("<format>")
+                .completionCandidates(formats.stream().map(ResultFormat::name).toList())
+                .description("Result format: " + names(formats) + ". Default: " + dflt + ".")
+                .setter(new ISetter() {
+                    @Override public <T> T set(T value) { formatName[0] = (String) value; return null; }
+                })
+                .build());
+        if (!jsonTaken && formats.stream().anyMatch(f -> f.name().equals("json"))) {
+            spec.add(OptionSpec.builder("--json")
+                    .type(Boolean.class)
+                    .arity("0")
+                    .description("Same as --format json.")
+                    .setter(new ISetter() {
+                        @Override public <T> T set(T value) {
+                            if (Boolean.TRUE.equals(value)) formatName[0] = "json";
+                            return null;
+                        }
+                    })
+                    .build());
+        }
+    }
+
+    private static String names(List<ResultFormat> formats) {
+        return String.join(", ", formats.stream().map(ResultFormat::name).toList());
     }
 
     /**

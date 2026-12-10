@@ -80,6 +80,8 @@ public class OpenApiExporter {
     static final String SCHEMA_REF_PREFIX = "#/components/schemas/";
     /** The OpenAPI version written. */
     public static final String OPENAPI_VERSION = "3.1.1";
+    /** Media types that mean a streaming result. */
+    static final Set<String> STREAM_TYPES = Set.of("text/event-stream", "application/x-ndjson", "application/octet-stream");
     /** Tag extension naming the parent tag of a nested group's tag (OpenAPI 3.2 has {@code parent} for this). */
     public static final String PARENT_TAG_EXTENSION = "x-uniapi-parent";
 
@@ -259,15 +261,16 @@ public class OpenApiExporter {
                     .content(new Content().addMediaType(mediaTypeName, new MediaType().schema(schema)));
         }
 
+        /** One {@code content} entry per format, in order, each with its own schema where it has one. */
         private ApiResponse toSuccessResponse(OperationResult result) {
-            String contentType = result.contentType() != null ? result.contentType() : "application/json";
-            if (result.streaming()) contentType = "text/event-stream";
-            Schema<?> schema = typeToSchema(result.type());
-            ApiResponse response = new ApiResponse().description("Success")
-                    .content(new Content().addMediaType(contentType, new MediaType().schema(schema)));
-            result.acceptableContentTypes().forEach(ct ->
-                    response.getContent().addMediaType(ct, new MediaType().schema(schema)));
-            return response;
+            Content content = new Content();
+            // A streaming result whose formats name no stream is served as Server-Sent Events
+            if (result.streaming() && result.formats().stream().noneMatch(f -> STREAM_TYPES.contains(f.mediaType())))
+                content.addMediaType("text/event-stream", new MediaType().schema(typeToSchema(result.type())));
+            for (ResultFormat f : result.formats())
+                content.addMediaType(f.mediaType(),
+                        new MediaType().schema(typeToSchema(f.type() != null ? f.type() : result.type())));
+            return new ApiResponse().description("Success").content(content);
         }
 
         // ── Auth scheme registration ──────────────────────────────────────────

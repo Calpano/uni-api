@@ -42,6 +42,7 @@ public class ModelBuilder {
         // Non-polymorphic interface → concrete record mappings
         SimpleModule mod = new SimpleModule();
         mod.addAbstractTypeMapping(OperationResult.class,  OperationResultImpl.class);
+        mod.addAbstractTypeMapping(ResultFormat.class,     ResultFormatImpl.class);
         mod.addAbstractTypeMapping(OperationError.class,   OperationErrorImpl.class);
         mod.addAbstractTypeMapping(Operation.class,        OperationImpl.class);
         mod.addAbstractTypeMapping(OperationGroup.class,   OperationGroupImpl.class);
@@ -85,16 +86,17 @@ public class ModelBuilder {
 
     public static final class OperationResultBuilder {
         private final ParameterType  type;
-        private @Nullable String     contentType            = null;
-        private List<String>         acceptableContentTypes = new ArrayList<>();
+        private final List<ResultFormat> formats = new ArrayList<>();
         private boolean              streaming              = false;
 
         private OperationResultBuilder(ParameterType type) { this.type = type; }
-        public OperationResultBuilder contentType(String v)             { contentType = v;               return this; }
-        public OperationResultBuilder acceptableContentType(String v)   { acceptableContentTypes.add(v); return this; }
+        /** Adds a format; the first one added is the default. See {@link Formats}. */
+        public OperationResultBuilder format(ResultFormat v)            { formats.add(v);                return this; }
+        /** Adds the format for a media type: rendered by uni-api if it can, else written by the operation ({@link Formats#of}). */
+        public OperationResultBuilder format(String mediaType)          { return format(Formats.of(mediaType)); }
         public OperationResultBuilder streaming(boolean v)              { streaming   = v;               return this; }
         public OperationResult build() {
-            return new OperationResultImpl(type, contentType, List.copyOf(acceptableContentTypes), streaming);
+            return new OperationResultImpl(type, List.copyOf(formats), streaming);
         }
     }
 
@@ -194,6 +196,7 @@ public class ModelBuilder {
                     List.copyOf(resources), List.copyOf(prompts), types,
                     List.copyOf(servers), contact, license);
             checkTypeRefs(def);
+            checkFormats(def);
             return def;
         }
     }
@@ -271,6 +274,28 @@ public class ModelBuilder {
     // ── Type reference check ──────────────────────────────────────────────────
 
     /** Every {@link TypeRef} anywhere in {@code def} must resolve to a type. */
+    /** Every rendered format of a result must be able to render its type: CSV needs a table, NDJSON an array. */
+    static void checkFormats(ApiDefinition def) {
+        List<Operation> ops = new ArrayList<>();
+        collectOperations(def.operations(), def.groups(), ops);
+        for (Operation op : ops) {
+            OperationResult result = op.result();
+            if (result == null) continue;
+            for (ResultFormat f : result.formats()) {
+                if (f.producer() != ResultFormat.Producer.RENDERER) continue;
+                String problem = Formats.whyNotRenderable(Formats.renderingOf(f.mediaType()), result, def);
+                if (problem != null)
+                    throw new IllegalArgumentException("Operation '" + op.name() + "' cannot be returned as "
+                            + f.name() + ": " + problem);
+            }
+        }
+    }
+
+    private static void collectOperations(List<Operation> ops, List<OperationGroup> groups, List<Operation> into) {
+        into.addAll(ops);
+        for (OperationGroup g : groups) collectOperations(g.operations(), g.nested(), into);
+    }
+
     static void checkTypeRefs(ApiDefinition def) {
         List<ParameterType> roots = new ArrayList<>(def.types().values());
         collectTypes(def.operations(), def.groups(), roots);

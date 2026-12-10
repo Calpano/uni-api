@@ -6,6 +6,11 @@ import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
 import com.calpano.uniapi.model.core.OperationError;
 import com.calpano.uniapi.model.core.OperationGroup;
+import com.calpano.uniapi.model.core.OperationResult;
+import com.calpano.uniapi.model.core.ResultFormat;
+import com.calpano.uniapi.format.FormatNegotiator;
+import com.calpano.uniapi.format.ResultOutput;
+import com.calpano.uniapi.format.ResultRenderer;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
@@ -113,10 +118,41 @@ public class UniApiRestServer {
                 } else {
                     args = jsonMapper.readValue(body, new TypeReference<Map<String, Object>>() {});
                 }
-                ExecutionOutcome outcome = executor.execute(operation, args);
+                OperationResult result = operation.result();
+                ResultFormat format = null;
+                if (result != null) {
+                    // Negotiate before running: an unacceptable Accept must not cause side effects
+                    format = FormatNegotiator.negotiate(ctx.header("Accept"), result.formats()).orElse(null);
+                    if (format == null) {
+                        ctx.status(406);
+                        ctx.json(Map.of(
+                                "code", "NOT_ACCEPTABLE",
+                                "message", "Cannot answer with any media type the Accept header allows",
+                                "available", result.formats().stream().map(ResultFormat::mediaType).toList()));
+                        return;
+                    }
+                    if (result.formats().size() > 1) ctx.header("Vary", "Accept");
+                }
+                ExecutionOutcome outcome = format != null
+                        ? executor.execute(operation, args, format)
+                        : executor.execute(operation, args);
                 if (outcome instanceof ExecutionOutcome.Success success) {
+                    if (format == null) {
+                        ctx.status(204);
+                        return;
+                    }
+                    ResultOutput output;
+                    try {
+                        output = ResultOutput.of(operation, format, success.value(), def,
+                                ResultRenderer.Audience.PROGRAM);
+                    } catch (RuntimeException e) {
+                        ctx.status(500);
+                        ctx.json(Map.of("code", "RESULT_FORMAT", "message", String.valueOf(e.getMessage())));
+                        return;
+                    }
                     ctx.status(200);
-                    ctx.json(Map.of("value", success.value()));
+                    ctx.contentType(output.isText() ? output.mediaType() + "; charset=utf-8" : output.mediaType());
+                    ctx.result(output.asBytes());
                 } else if (outcome instanceof ExecutionOutcome.Failure failure) {
                     OperationError error = failure.error();
                     int status = error.resolvedHttpStatus();

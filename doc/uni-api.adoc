@@ -148,10 +148,10 @@ OpenAPI (Swagger) docs, and MCP tool `inputSchema`.
 | POJO / `UnifiedResult<T>`
 
 | Content format negotiation +
-(`acceptableContentTypes`)
-| `--format json\|table\|csv` — flag auto-generated from `acceptableContentTypes` list
-| `Accept` request header selects the response media type from the `acceptableContentTypes` list
-| Always JSON — no negotiation regardless of `acceptableContentTypes`
+(`formats`)
+| `--format json\|csv\|…` and `--json`; without them a text view, aligned on a terminal and tab-separated in a pipe
+| `Accept` request header selects the response media type from `formats`; 406 when none fits
+| JSON by default; an optional `format` argument chooses another
 | Return type + serialization config
 
 | Streaming output
@@ -771,7 +771,7 @@ class argumentType as "Argument Type"<<type>>
 
 ' ── Output / Error ─────────────────────────────────────────────
 
-class resultDescriptor as "Operation Result\nstreaming: Boolean\ncontentType?\nacceptableContentTypes[]"<<output>>
+class resultDescriptor as "Operation Result\nstreaming: Boolean\nformats[]"<<output>>
 class errorDescriptor as "Error\ncode\nmessage\ncategory?\nhttpStatus?\nexitCode?"<<output>>
 class callback as "Callback\nname\nurlExpression\npayload: Operation"<<output>>
 
