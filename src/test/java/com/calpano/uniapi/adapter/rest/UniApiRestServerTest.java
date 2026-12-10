@@ -14,12 +14,18 @@ import static com.google.common.truth.Truth.assertThat;
 
 class UniApiRestServerTest {
 
+    /**
+     * Not every interface: there, the OS may hand out a port that another program already holds on
+     * 127.0.0.1, and a request to localhost then reaches that program, which answers 404.
+     */
+    static final String LOOPBACK = "127.0.0.1";
+
     private UniApiRestServer server;
     private HttpClient client;
 
     @BeforeEach
     void setUp() {
-        server = new UniApiRestServer(new HelloWorldExecutor()).start(0);
+        server = new UniApiRestServer(new HelloWorldExecutor()).start(LOOPBACK, 0);
         client = HttpClient.newHttpClient();
     }
 
@@ -31,7 +37,7 @@ class UniApiRestServerTest {
     @Test
     void greet_withName() throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + server.port() + "/api/operations/greet"))
+                .uri(URI.create("http://" + LOOPBACK + ":" + server.port() + "/api/operations/greet"))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"Alice\"}"))
                 .build();
@@ -43,7 +49,7 @@ class UniApiRestServerTest {
     @Test
     void greet_withoutName() throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + server.port() + "/api/operations/greet"))
+                .uri(URI.create("http://" + LOOPBACK + ":" + server.port() + "/api/operations/greet"))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString("{}"))
                 .build();
@@ -55,7 +61,7 @@ class UniApiRestServerTest {
     @Test
     void listOperations() throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + server.port() + "/api/operations"))
+                .uri(URI.create("http://" + LOOPBACK + ":" + server.port() + "/api/operations"))
                 .GET()
                 .build();
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
@@ -66,7 +72,7 @@ class UniApiRestServerTest {
     @Test
     void unknownOperation() throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + server.port() + "/api/operations/xyz"))
+                .uri(URI.create("http://" + LOOPBACK + ":" + server.port() + "/api/operations/xyz"))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString("{}"))
                 .build();

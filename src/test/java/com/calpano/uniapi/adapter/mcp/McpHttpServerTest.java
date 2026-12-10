@@ -16,14 +16,20 @@ import static com.google.common.truth.Truth.assertThat;
 
 class McpHttpServerTest {
 
+    /**
+     * Not every interface: there, the OS may hand out a port that another program already holds on
+     * 127.0.0.1, and a request to localhost then reaches that program, which answers 404.
+     */
+    static final String LOOPBACK = "127.0.0.1";
+
     private McpStreamableServer streamable;
     private McpSseServer sseServer;
     private HttpClient client;
 
     @BeforeEach
     void setUp() {
-        streamable = new McpStreamableServer(new HelloWorldExecutor()).start(0);
-        sseServer = new McpSseServer(new HelloWorldExecutor()).start(0);
+        streamable = new McpStreamableServer(new HelloWorldExecutor()).start(LOOPBACK, 0);
+        sseServer = new McpSseServer(new HelloWorldExecutor()).start(LOOPBACK, 0);
         client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
@@ -41,7 +47,7 @@ class McpHttpServerTest {
     void streamable_initialize() throws Exception {
         String body = "{\"jsonrpc\":\"2.0\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1.0\"}},\"id\":1}";
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + streamable.port() + "/mcp"))
+                .uri(URI.create("http://" + LOOPBACK + ":" + streamable.port() + "/mcp"))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
@@ -56,7 +62,7 @@ class McpHttpServerTest {
     void streamable_toolsList() throws Exception {
         String body = "{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"params\":{},\"id\":2}";
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + streamable.port() + "/mcp"))
+                .uri(URI.create("http://" + LOOPBACK + ":" + streamable.port() + "/mcp"))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
@@ -70,7 +76,7 @@ class McpHttpServerTest {
     void streamable_toolsCall_withName() throws Exception {
         String body = "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"greet\",\"arguments\":{\"name\":\"Bob\"}},\"id\":3}";
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + streamable.port() + "/mcp"))
+                .uri(URI.create("http://" + LOOPBACK + ":" + streamable.port() + "/mcp"))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
@@ -86,7 +92,7 @@ class McpHttpServerTest {
     void sse_postWithoutValidSession_returns4xx() throws Exception {
         String body = "{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"params\":{},\"id\":1}";
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + sseServer.port() + "/mcp/message?sessionId=nonexistent-session"))
+                .uri(URI.create("http://" + LOOPBACK + ":" + sseServer.port() + "/mcp/message?sessionId=nonexistent-session"))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
@@ -101,7 +107,7 @@ class McpHttpServerTest {
         java.util.concurrent.atomic.AtomicReference<String> firstLine = new java.util.concurrent.atomic.AtomicReference<>();
 
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
-                new java.net.URL("http://localhost:" + sseServer.port() + "/mcp/sse").openConnection();
+                new java.net.URL("http://" + LOOPBACK + ":" + sseServer.port() + "/mcp/sse").openConnection();
         conn.setRequestProperty("Accept", "text/event-stream");
         conn.setReadTimeout(3000);
         conn.connect();

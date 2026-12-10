@@ -15,6 +15,12 @@ import static com.google.common.truth.Truth.assertThat;
  */
 class RemoteRestExecutorTest {
 
+    /**
+     * Not every interface: there, the OS may hand out a port that another program already holds on
+     * 127.0.0.1, and a request to localhost then reaches that program, which answers 404.
+     */
+    static final String LOOPBACK = "127.0.0.1";
+
     // ── mock remote API ───────────────────────────────────────────────────────
 
     private static Javalin mockServer;
@@ -71,7 +77,7 @@ class RemoteRestExecutorTest {
             });
         });
 
-        mockServer.start(0);
+        mockServer.start(LOOPBACK, 0);
         port = mockServer.port();
     }
 
@@ -189,7 +195,7 @@ class RemoteRestExecutorTest {
             """;
 
     private RemoteRestExecutor executor() {
-        return new RemoteRestExecutor(SPEC, "http://localhost:" + port);
+        return new RemoteRestExecutor(SPEC, "http://" + LOOPBACK + ":" + port);
     }
 
     // ── definition ────────────────────────────────────────────────────────────
@@ -326,7 +332,7 @@ class RemoteRestExecutorTest {
                   }
                 }
                 """;
-        var ex = new RemoteRestExecutor(jsonSpec, "http://localhost:" + port);
+        var ex = new RemoteRestExecutor(jsonSpec, "http://" + LOOPBACK + ":" + port);
         assertThat(ex.definition().name()).isEqualTo("json-api");
         var op = findOp(ex, "greet");
         var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("name", "JSON"));

@@ -1,5 +1,6 @@
 package com.calpano.uniapi.adapter.mcp;
 
+import org.jspecify.annotations.Nullable;
 import com.calpano.uniapi.executor.IExecutor;
 import io.javalin.Javalin;
 
@@ -14,7 +15,16 @@ public class McpStreamableServer {
         this.handler = new McpHandler(executor);
     }
 
+    /** Starts bound to every interface; see {@link #start(String, int)} to bind one. */
     public McpStreamableServer start(int port) {
+        return start(null, port);
+    }
+
+    /**
+     * Starts bound to {@code host}, or to every interface when it is null. A local MCP server should
+     * bind {@code "127.0.0.1"}, as the MCP specification advises, so that only this machine reaches it.
+     */
+    public McpStreamableServer start(@Nullable String host, int port) {
         app = Javalin.create(config -> {
             config.startup.showJavalinBanner = false;
 
@@ -46,7 +56,8 @@ public class McpStreamableServer {
             });
         });
 
-        app.start(port);
+        if (host == null) app.start(port);
+        else app.start(host, port);
         return this;
     }
 
