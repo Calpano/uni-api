@@ -243,6 +243,19 @@ The error names the operation and the variable.
 To import it anyway, pass `ImportOptions.addMissingPathParameters()` to `fromFile`, `fromUrl` or `fromString`; it adds a required string parameter for each.
 `RemoteRestExecutor` handles those: it forwards the chosen media type.
 
+[[remote]]
+=== `RemoteRestExecutor`
+
+The request body is one argument, `body`, as the imported model declares it, and as the CLI and MCP pass it.
+1.1.0 took one argument per property of the body instead:
+
+[source,java]
+----
+executor.execute(op, Map.of("id", "7", "body", Map.of("name", "Bob")));   // was Map.of("id", "7", "name", "Bob")
+----
+
+A string body for an object or array type is sent as JSON text as it is.
+
 [[json]]
 === Saved `ApiDefinition` JSON
 

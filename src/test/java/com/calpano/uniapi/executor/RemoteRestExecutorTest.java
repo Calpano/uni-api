@@ -44,6 +44,14 @@ class RemoteRestExecutorTest {
                 ctx.json(Map.of("echo", body.getOrDefault("text", "")));
             });
 
+            // GET /tags?tag=a&tag=b  Cookie: session=s1  →  {"tags":[...],"session":"s1"}
+            cfg.routes.get("/tags", ctx -> {
+                var m = new java.util.LinkedHashMap<String, Object>();
+                m.put("tags", ctx.queryParams("tag"));
+                m.put("session", ctx.cookie("session"));
+                ctx.json(m);
+            });
+
             // GET /numbers/add?a=3&b=4  →  {"result":7.0}
             cfg.routes.get("/numbers/add", ctx -> {
                 double a = Double.parseDouble(ctx.queryParamAsClass("a", String.class).getOrDefault("0"));
@@ -258,8 +266,50 @@ class RemoteRestExecutorTest {
     void echo_text() {
         var ex = executor();
         var op = findOp(ex, "echo");
-        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("text", "hello world"));
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("body", Map.of("text", "hello world")));
         assertThat(result.value().toString()).contains("hello world");
+    }
+
+    @Test
+    void aBodyGivenAsJsonTextIsSentAsItIs() {
+        // The CLI and MCP pass an object argument as JSON text
+        var ex = executor();
+        var op = findOp(ex, "echo");
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("body", "{\"text\":\"as text\"}"));
+        assertThat(result.value().toString()).contains("as text");
+    }
+
+    @Test
+    void listsRepeatTheQueryParameterAndCookiesAreSent() {
+        var def = com.calpano.uniapi.model.ModelBuilder.api("t", "1")
+                .operation(com.calpano.uniapi.model.ModelBuilder.operation("tags")
+                        .http(com.calpano.uniapi.model.core.HttpMethod.GET, "/tags")
+                        .param(com.calpano.uniapi.model.ParamBuilder.list("tag",
+                                com.calpano.uniapi.model.ParamBuilder.stringType().build()).build())
+                        .param(com.calpano.uniapi.model.ParamBuilder.single("session",
+                                com.calpano.uniapi.model.ParamBuilder.stringType().build())
+                                .binding(com.calpano.uniapi.model.param.ParameterBinding.COOKIE_ENV_VAR).build())
+                        .build())
+                .build();
+        var ex = new RemoteRestExecutor(def, "http://" + LOOPBACK + ":" + port);
+        var result = (ExecutionOutcome.Success) ex.execute(def.operations().get(0),
+                Map.of("tag", java.util.List.of("a b", "c"), "session", "s1"));
+        assertThat(result.value().toString()).isEqualTo("{\"tags\":[\"a b\",\"c\"],\"session\":\"s1\"}");
+    }
+
+    @Test
+    void anOperationWithoutAPathIsCalledOnTheUniApiRoute() {
+        var hello = new HelloWorldExecutor();
+        var server = new com.calpano.uniapi.adapter.rest.UniApiRestServer(hello).start(LOOPBACK, 0);
+        try {
+            var ex = new RemoteRestExecutor(hello.definition(), "http://" + LOOPBACK + ":" + server.port());
+            var op = hello.definition().operations().get(0);
+            assertThat(op.path()).isNull();
+            var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("name", "Remote"));
+            assertThat(result.value().toString()).contains("Hello, Remote");
+        } finally {
+            server.stop();
+        }
     }
 
     // ── GET with path param ───────────────────────────────────────────────────
@@ -278,7 +328,7 @@ class RemoteRestExecutorTest {
         var ex = executor();
         var op = findOp(ex, "getUser");
         var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("id", "42"), com.calpano.uniapi.model.Formats.TEXT);
-        assertThat(lastAccept).isEqualTo("application/json");
+        assertThat(lastAccept).isEqualTo("application/json, */*;q=0.1");
         assertThat(result.value()).isEqualTo(Map.of("id", "42", "name", "User 42"));
     }
 
@@ -298,7 +348,7 @@ class RemoteRestExecutorTest {
     void updateUser_pathAndBody() {
         var ex = executor();
         var op = findOp(ex, "updateUser");
-        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("id", "7", "name", "Bob"));
+        var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("id", "7", "body", Map.of("name", "Bob")));
         assertThat(result.value().toString()).contains("Bob");
         assertThat(result.value().toString()).contains("7");
     }

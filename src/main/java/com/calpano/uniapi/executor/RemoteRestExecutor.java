@@ -1,15 +1,21 @@
 package com.calpano.uniapi.executor;
 
 import com.calpano.uniapi.model.Formats;
+import com.calpano.uniapi.model.HttpPaths;
+import com.calpano.uniapi.model.param.ArrayType;
+import com.calpano.uniapi.model.param.BinaryType;
+import com.calpano.uniapi.model.param.ObjectType;
+import com.calpano.uniapi.model.param.Parameter;
+import com.calpano.uniapi.model.param.ParameterBinding;
+import com.calpano.uniapi.model.param.ParameterType;
+import com.calpano.uniapi.model.param.SingleParam;
 import com.calpano.uniapi.model.core.ResultFormat;
 import org.jspecify.annotations.Nullable;
 import com.calpano.uniapi.io.OpenApiImporter;
 import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.core.ApiDefinition;
 import com.calpano.uniapi.model.core.Operation;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -21,105 +27,64 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Collection;
 
 /**
- * An {@link IExecutor} whose operations are defined by an OpenAPI 3.x spec and whose
- * {@link #execute} method forwards each call as a real HTTP request to the remote server.
+ * An {@link IExecutor} that forwards each call as an HTTP request to a remote server, as the
+ * {@link ApiDefinition} describes it.
  *
  * <h3>Mapping rules</h3>
  * <ul>
- *   <li>{@code operationId} → {@link Operation#name()}</li>
- *   <li>Parameter {@code in: path}   → substituted into URL</li>
- *   <li>Parameter {@code in: query}  → appended as query string</li>
- *   <li>Parameter {@code in: header} → set as HTTP header</li>
- *   <li>{@code requestBody} schema properties → body params serialised as JSON object</li>
- *   <li>HTTP 2xx → {@link ExecutionOutcome.Success} with the raw response body string</li>
- *   <li>HTTP 4xx/5xx → {@link ExecutionOutcome.Failure} with code {@code HTTP_nnn}</li>
+ *   <li>Method and path: {@link HttpPaths#methodOf} and {@link Operation#path()}, relative to the base URL</li>
+ *   <li>An operation without a path: {@code POST /api/operations/{name}} with every argument in a JSON
+ *       object, as {@code UniApiRestServer} serves it</li>
+ *   <li>Each argument where its binding says ({@link HttpPaths#bindingOf}): substituted into the path,
+ *       a query parameter (a list repeats it), a header, a cookie, or the request body</li>
+ *   <li>The body argument is the whole body: JSON, or the bytes of a binary parameter. A string for an
+ *       object or array type is taken as JSON text, as the CLI and MCP pass it</li>
+ *   <li>HTTP 2xx → {@link ExecutionOutcome.Success}; 4xx/5xx → {@link ExecutionOutcome.Failure} with code {@code HTTP_nnn}</li>
  * </ul>
- *
- * <p>Accepts both JSON ({@code {...}}) and YAML OpenAPI specs.
  */
 public class RemoteRestExecutor implements IExecutor {
 
-    // ── internal routing model ────────────────────────────────────────────────
-
-    private record ResolvedParam(String name, String location /* path|query|header|body */) {}
-
-    private record ResolvedOp(
-            String operationId,
-            String method,          // GET, POST, PUT, PATCH, DELETE …
-            String pathTemplate,    // e.g. /users/{id}
-            List<ResolvedParam> params) {}
-
-    // ── fields ────────────────────────────────────────────────────────────────
-
     private final ApiDefinition definition;
-    private final Map<String, ResolvedOp> resolvedOps;
     private final String baseUrl;
     private final HttpClient httpClient;
     private final ObjectMapper jsonMapper = new ObjectMapper();
 
     // ── constructors ──────────────────────────────────────────────────────────
 
-    /** Parse {@code openApiSpec} (YAML or JSON); base URL taken from {@code servers[0].url}. */
+    /** Imports {@code openApiSpec} (YAML or JSON); base URL from its first server. */
     public RemoteRestExecutor(String openApiSpec) {
         this(openApiSpec, null, HttpClient.newHttpClient());
     }
 
     /** Like {@link #RemoteRestExecutor(String)} but override the base URL from the spec. */
-    public RemoteRestExecutor(String openApiSpec, String baseUrlOverride) {
+    public RemoteRestExecutor(String openApiSpec, @Nullable String baseUrlOverride) {
         this(openApiSpec, baseUrlOverride, HttpClient.newHttpClient());
     }
 
     /** Full constructor; useful for testing (inject a custom {@link HttpClient}). */
-    public RemoteRestExecutor(String openApiSpec, String baseUrlOverride, HttpClient httpClient) {
+    public RemoteRestExecutor(String openApiSpec, @Nullable String baseUrlOverride, HttpClient httpClient) {
+        this(importSpec(openApiSpec), baseUrlOverride, httpClient);
+    }
+
+    /** Calls the API that {@code definition} describes at {@code baseUrl}, else at its first server. */
+    public RemoteRestExecutor(ApiDefinition definition, @Nullable String baseUrl) {
+        this(definition, baseUrl, HttpClient.newHttpClient());
+    }
+
+    public RemoteRestExecutor(ApiDefinition definition, @Nullable String baseUrl, HttpClient httpClient) {
+        this.definition = definition;
         this.httpClient = httpClient;
+        String url = baseUrl != null && !baseUrl.isBlank() ? baseUrl
+                : definition.servers().isEmpty() ? "" : definition.servers().get(0).url();
+        this.baseUrl = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+    }
+
+    private static ApiDefinition importSpec(String openApiSpec) {
         try {
-            ObjectMapper parser = openApiSpec.trim().startsWith("{")
-                    ? new ObjectMapper()
-                    : new ObjectMapper(new YAMLFactory());
-            JsonNode root = parser.readTree(openApiSpec);
-
-            String specUrl = root.path("servers").path(0).path("url").asText("");
-            this.baseUrl = (baseUrlOverride != null && !baseUrlOverride.isBlank())
-                    ? baseUrlOverride : specUrl;
-
-            // Build routing table directly from raw JSON — independent of the model
-            Map<String, ResolvedOp> resolved = new LinkedHashMap<>();
-            root.path("paths").fields().forEachRemaining(pathEntry -> {
-                String pathTemplate = pathEntry.getKey();
-                pathEntry.getValue().fields().forEachRemaining(methodEntry -> {
-                    String key = methodEntry.getKey();
-                    if (Set.of("summary", "description", "parameters", "servers").contains(key)
-                            || key.startsWith("x-")) return;
-
-                    JsonNode opNode = methodEntry.getValue();
-                    String opId = opNode.path("operationId").asText("").trim();
-                    if (opId.isEmpty()) return;
-
-                    List<ResolvedParam> rParams = new ArrayList<>();
-                    opNode.path("parameters").forEach(pNode ->
-                            rParams.add(new ResolvedParam(
-                                    pNode.path("name").asText(),
-                                    pNode.path("in").asText())));
-
-                    JsonNode bodyProps = opNode.path("requestBody")
-                            .path("content").path("application/json")
-                            .path("schema").path("properties");
-                    if (!bodyProps.isMissingNode()) {
-                        bodyProps.fields().forEachRemaining(prop ->
-                                rParams.add(new ResolvedParam(prop.getKey(), "body")));
-                    }
-
-                    resolved.put(opId, new ResolvedOp(
-                            opId, key.toUpperCase(), pathTemplate, List.copyOf(rParams)));
-                });
-            });
-
-            this.resolvedOps = Map.copyOf(resolved);
-            this.definition = OpenApiImporter.fromString(openApiSpec);
-
+            return OpenApiImporter.fromString(openApiSpec);
         } catch (Exception e) {
             throw new RuntimeException("Failed to parse OpenAPI spec: " + e.getMessage(), e);
         }
@@ -147,57 +112,9 @@ public class RemoteRestExecutor implements IExecutor {
     }
 
     private ExecutionOutcome send(Operation op, Map<String, Object> args, @Nullable ResultFormat format) {
-        ResolvedOp r = resolvedOps.get(op.name());
-        if (r == null) {
-            return fail("UNKNOWN_OPERATION", "No HTTP mapping for operation: " + op.name(), null);
-        }
         try {
-            String url = baseUrl + r.pathTemplate();
-
-            // ── path substitution ─────────────────────────────────────────────
-            for (ResolvedParam rp : r.params()) {
-                if ("path".equals(rp.location())) {
-                    Object val = args.get(rp.name());
-                    url = url.replace("{" + rp.name() + "}",
-                            encode(val != null ? val.toString() : ""));
-                }
-            }
-
-            // ── query string ──────────────────────────────────────────────────
-            List<String> qParts = new ArrayList<>();
-            for (ResolvedParam rp : r.params()) {
-                if ("query".equals(rp.location()) && args.containsKey(rp.name())) {
-                    qParts.add(encode(rp.name()) + "=" + encode(args.get(rp.name()).toString()));
-                }
-            }
-            if (!qParts.isEmpty()) url += "?" + String.join("&", qParts);
-
-            // ── build request ─────────────────────────────────────────────────
-            HttpRequest.Builder req = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .header("Accept", format == null || format.producer() == ResultFormat.Producer.RENDERER
-                            ? "application/json" : format.mediaType());
-
-            for (ResolvedParam rp : r.params()) {
-                if ("header".equals(rp.location()) && args.containsKey(rp.name())) {
-                    req.header(rp.name(), args.get(rp.name()).toString());
-                }
-            }
-
-            String method = r.method();
-            if (List.of("POST", "PUT", "PATCH").contains(method)) {
-                Map<String, Object> bodyMap = new LinkedHashMap<>();
-                for (ResolvedParam rp : r.params()) {
-                    if ("body".equals(rp.location()) && args.containsKey(rp.name())) {
-                        bodyMap.put(rp.name(), args.get(rp.name()));
-                    }
-                }
-                req.header("Content-Type", "application/json")
-                   .method(method, HttpRequest.BodyPublishers.ofString(
-                           jsonMapper.writeValueAsString(bodyMap)));
-            } else {
-                req.method(method, HttpRequest.BodyPublishers.noBody());
-            }
+            HttpRequest.Builder req = op.path() != null ? pathRequest(op, args) : rpcRequest(op, args);
+            req.header("Accept", accept(op, format));
 
             // ── execute & map response ────────────────────────────────────────
             HttpResponse<byte[]> resp = httpClient.send(
@@ -207,16 +124,86 @@ public class RemoteRestExecutor implements IExecutor {
             if (resp.statusCode() < 200 || resp.statusCode() >= 300)
                 return fail("HTTP_" + resp.statusCode(), text, resp.statusCode());
             if (format == null) return new ExecutionOutcome.Success(text);
-            if (format.producer() == ResultFormat.Producer.RENDERER)
-                return new ExecutionOutcome.Success(text.isBlank() ? null : jsonMapper.readValue(text, Object.class));
             String mediaType = resp.headers().firstValue("Content-Type").map(Formats::normalize)
                     .orElse(format.mediaType());
+            if (format.producer() == ResultFormat.Producer.RENDERER) {
+                // The value, for the adapter to render; a server without JSON sends text, which is the value then
+                if (text.isBlank()) return new ExecutionOutcome.Success(null);
+                return new ExecutionOutcome.Success(Formats.renderingOf(mediaType) == Formats.Rendering.JSON
+                        ? jsonMapper.readValue(text, Object.class) : text);
+            }
             return new ExecutionOutcome.Success(Formats.isText(mediaType)
                     ? new Rendered(mediaType, text) : new Rendered(mediaType, resp.body()));
 
         } catch (Exception e) {
             return fail("HTTP_ERROR", e.getMessage(), null);
         }
+    }
+
+    /** The request for an operation with a path: each argument where its binding says. */
+    private HttpRequest.Builder pathRequest(Operation op, Map<String, Object> args) throws Exception {
+        String path = op.path();
+        List<String> query = new ArrayList<>();
+        List<String> cookies = new ArrayList<>();
+        Map<String, String> headers = new LinkedHashMap<>();
+        Parameter bodyParam = null;
+        for (Parameter p : op.params()) {
+            Object value = args.get(p.name());
+            ParameterBinding binding = HttpPaths.bindingOf(p);
+            if (binding == ParameterBinding.BODY) { bodyParam = p; continue; }
+            if (value == null) continue;
+            switch (binding) {
+                case PATH -> path = path.replace("{" + p.name() + "}", encode(text(value)));
+                case QUERY -> {
+                    for (Object v : value instanceof Collection<?> c ? c : List.of(value))
+                        query.add(encode(p.name()) + "=" + encode(text(v)));
+                }
+                case HEADER -> headers.put(p.name(), text(value));
+                case COOKIE_ENV_VAR -> cookies.add(p.name() + "=" + encode(text(value)));
+                default -> { }
+            }
+        }
+        String url = baseUrl + path + (query.isEmpty() ? "" : "?" + String.join("&", query));
+        HttpRequest.Builder req = HttpRequest.newBuilder().uri(URI.create(url));
+        headers.forEach(req::header);
+        if (!cookies.isEmpty()) req.header("Cookie", String.join("; ", cookies));
+
+        String method = HttpPaths.methodOf(op).name();
+        Object body = bodyParam != null ? args.get(bodyParam.name()) : null;
+        if (body == null) return req.method(method, HttpRequest.BodyPublishers.noBody());
+        ParameterType type = bodyParam instanceof SingleParam sp ? definition.resolve(sp.type()) : null;
+        if (type instanceof BinaryType) {
+            byte[] bytes = body instanceof byte[] b ? b : text(body).getBytes(StandardCharsets.UTF_8);
+            return req.header("Content-Type", "application/octet-stream")
+                    .method(method, HttpRequest.BodyPublishers.ofByteArray(bytes));
+        }
+        String json = body instanceof String str && (type instanceof ObjectType || type instanceof ArrayType)
+                ? str : jsonMapper.writeValueAsString(body);
+        return req.header("Content-Type", "application/json")
+                .method(method, HttpRequest.BodyPublishers.ofString(json));
+    }
+
+    /** The request for an operation without a path: uni-api's own {@code POST /api/operations/{name}}. */
+    private HttpRequest.Builder rpcRequest(Operation op, Map<String, Object> args) throws Exception {
+        return HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/api/operations/" + encode(op.name())))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(jsonMapper.writeValueAsString(args)));
+    }
+
+    /**
+     * Without a format, the operation's default; for one uni-api renders, JSON to render from, else
+     * whatever the server has; for one the server produces, exactly that.
+     */
+    private static String accept(Operation op, @Nullable ResultFormat format) {
+        if (format == null)
+            return op.result() != null ? op.result().defaultFormat().mediaType() + ", */*;q=0.1" : "*/*";
+        if (format.producer() == ResultFormat.Producer.RENDERER) return "application/json, */*;q=0.1";
+        return format.mediaType();
+    }
+
+    private static String text(Object value) {
+        return value.toString();
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
