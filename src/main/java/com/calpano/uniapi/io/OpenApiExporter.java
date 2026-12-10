@@ -96,7 +96,11 @@ public class OpenApiExporter {
             openApi.info(new Info()
                     .title(api.name())
                     .version(api.version())
-                    .description(api.description()));
+                    .description(api.description())
+                    .contact(toOasContact(api.contact()))
+                    .license(toOasLicense(api.license())));
+            api.servers().forEach(s -> openApi.addServersItem(
+                    new io.swagger.v3.oas.models.servers.Server().url(s.url()).description(s.description())));
 
             // Register API-level auth → components + global security requirements
             api.auth().forEach(auth -> {
@@ -118,6 +122,21 @@ public class OpenApiExporter {
             if (hasSchemes || hasSchemas) openApi.components(components);
             openApi.paths(paths);
             return openApi;
+        }
+
+        // ── Info ──────────────────────────────────────────────────────────────
+
+        private static io.swagger.v3.oas.models.info.@Nullable Contact toOasContact(@Nullable ContactInfo c) {
+            if (c == null) return null;
+            return new io.swagger.v3.oas.models.info.Contact().name(c.name()).url(c.url()).email(c.email());
+        }
+
+        private static io.swagger.v3.oas.models.info.@Nullable License toOasLicense(@Nullable LicenseInfo l) {
+            if (l == null) return null;
+            // OpenAPI 3.0 has no SPDX identifier: point at its SPDX page when there is no url
+            String url = l.url() != null ? l.url()
+                    : l.identifier() != null ? "https://spdx.org/licenses/" + l.identifier() + ".html" : null;
+            return new io.swagger.v3.oas.models.info.License().name(l.name()).url(url);
         }
 
         // ── Group → tag ───────────────────────────────────────────────────────
@@ -153,6 +172,7 @@ public class OpenApiExporter {
                     .operationId(op.name())
                     .summary(op.description());
             if (tag != null) oasOp.addTagsItem(tag);
+            if (op.deprecated()) oasOp.deprecated(true);
 
             // Split params into body vs non-body
             List<io.swagger.v3.oas.models.parameters.Parameter> oasParams = new ArrayList<>();

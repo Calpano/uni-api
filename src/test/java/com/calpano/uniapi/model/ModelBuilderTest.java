@@ -492,4 +492,53 @@ class ModelBuilderTest {
             assertThat(fromJson(json, ApiDefinition.class).types()).isEmpty();
         }
     }
+
+    @Nested
+    class Metadata {
+
+        private ApiDefinition withMetadata() {
+            return api("meta", "1")
+                    .server(new ServerInfo("https://api.example.com", "Production"))
+                    .server("https://staging.example.com")
+                    .contact(new ContactInfo("Team", "https://example.com", "team@example.com"))
+                    .license(new LicenseInfo("Apache 2.0", "Apache-2.0", null))
+                    .operation(operation("old").deprecated().build())
+                    .operation(operation("current").build())
+                    .build();
+        }
+
+        @Test
+        void builderSetsServersContactLicenseAndDeprecated() {
+            ApiDefinition def = withMetadata();
+            assertThat(def.servers()).containsExactly(
+                    new ServerInfo("https://api.example.com", "Production"),
+                    new ServerInfo("https://staging.example.com", null)).inOrder();
+            assertThat(def.contact().email()).isEqualTo("team@example.com");
+            assertThat(def.license().identifier()).isEqualTo("Apache-2.0");
+            assertThat(def.operations().get(0).deprecated()).isTrue();
+            assertThat(def.operations().get(1).deprecated()).isFalse();
+        }
+
+        @Test
+        void jsonRoundTrip() {
+            ApiDefinition original = withMetadata();
+            String json = toJson(original);
+            assertThat(fromJson(json, ApiDefinition.class)).isEqualTo(original);
+        }
+
+        @Test
+        void absentMetadataIsNotWritten() {
+            String json = toJson(api("plain", "1").operation(operation("op").build()).build());
+            assertThat(json).doesNotContain("servers");
+            assertThat(json).doesNotContain("contact");
+            assertThat(json).doesNotContain("license");
+            assertThat(json).doesNotContain("deprecated");
+        }
+
+        @Test
+        void serverUrlAndLicenseNameMustNotBeBlank() {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> new ServerInfo(" ", null));
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> new LicenseInfo("", null, null));
+        }
+    }
 }

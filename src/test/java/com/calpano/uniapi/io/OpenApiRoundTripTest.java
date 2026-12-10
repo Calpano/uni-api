@@ -199,6 +199,37 @@ class OpenApiRoundTripTest {
         }
 
         @Test
+        @DisplayName("Servers: both URLs survive, in order")
+        void servers() {
+            assertThat(uniApi.servers().stream().map(ServerInfo::url).toList())
+                    .containsExactly("https://api.example.com/v2", "https://staging.api.example.com/v2").inOrder();
+            assertThat(reExported.getServers().stream().map(io.swagger.v3.oas.models.servers.Server::getUrl).toList())
+                    .containsExactly("https://api.example.com/v2", "https://staging.api.example.com/v2").inOrder();
+        }
+
+        @Test
+        @DisplayName("info.contact and info.license survive")
+        void contactAndLicense() {
+            assertThat(uniApi.contact()).isEqualTo(new ContactInfo("Test Team", null, "test@example.com"));
+            assertThat(uniApi.license()).isEqualTo(new LicenseInfo("MIT", null, null));
+            assertThat(reExported.getInfo().getContact().getName()).isEqualTo("Test Team");
+            assertThat(reExported.getInfo().getContact().getEmail()).isEqualTo("test@example.com");
+            assertThat(reExported.getInfo().getLicense().getName()).isEqualTo("MIT");
+        }
+
+        @Test
+        @DisplayName("deprecated: deleteOrder stays deprecated, others do not become so")
+        void deprecatedFlag() {
+            assertThat(findUniOp(uniApi, "deleteOrder").deprecated()).isTrue();
+            assertThat(findUniOp(uniApi, "getOrder").deprecated()).isFalse();
+            List<String> deprecated = new ArrayList<>();
+            reExported.getPaths().values().forEach(item -> item.readOperations().forEach(o -> {
+                if (Boolean.TRUE.equals(o.getDeprecated())) deprecated.add(o.getOperationId());
+            }));
+            assertThat(deprecated).containsExactly("deleteOrder");
+        }
+
+        @Test
         @DisplayName("Named schemas: components/schemas become named types, $refs become TypeRefs, and back")
         void namedSchemas() {
             assertThat(uniApi.types().keySet()).containsAtLeast("Order", "NewOrder");
@@ -291,35 +322,6 @@ class OpenApiRoundTripTest {
                     .that(inOrders).isTrue();
             assertWithMessage("getOrderReport should NOT appear in 'reporting' group (second tag is lost)")
                     .that(inReporting).isFalse();
-        }
-
-        @Test
-        @DisplayName("LOST: server definitions")
-        void serversLost() {
-            assertWithMessage("Servers block should be absent after round-trip")
-                    .that(reExported.getServers() == null || reExported.getServers().isEmpty()).isTrue();
-        }
-
-        @Test
-        @DisplayName("LOST: info.contact and info.license")
-        void infoExtrasLost() {
-            assertWithMessage("contact should be lost")
-                    .that(reExported.getInfo().getContact()).isNull();
-            assertWithMessage("license should be lost")
-                    .that(reExported.getInfo().getLicense()).isNull();
-        }
-
-        @Test
-        @DisplayName("LOST: deprecated flag on deleteOrder")
-        void deprecatedFlagLost() {
-            // Original deleteOrder is deprecated:true
-            io.swagger.v3.oas.models.Operation deleteOp = reExported.getPaths().entrySet().stream()
-                    .filter(e -> e.getValue().getDelete() != null
-                            && "deleteOrder".equals(e.getValue().getDelete().getOperationId()))
-                    .map(e -> e.getValue().getDelete())
-                    .findFirst().orElseThrow();
-            assertWithMessage("deprecated flag should be lost")
-                    .that(Boolean.TRUE.equals(deleteOp.getDeprecated())).isFalse();
         }
 
         @Test

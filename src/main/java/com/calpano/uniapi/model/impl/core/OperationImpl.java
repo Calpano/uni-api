@@ -1,4 +1,5 @@
 package com.calpano.uniapi.model.impl.core;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.calpano.uniapi.model.auth.AuthScheme;
 import com.calpano.uniapi.model.core.*;
 import com.calpano.uniapi.model.param.Parameter;
@@ -9,5 +10,6 @@ public record OperationImpl(
     String name, @Nullable String description,
     List<Parameter> params, @Nullable OperationResult result,
     List<OperationError> errors, @Nullable AuthScheme auth,
-    @Nullable HttpMethod httpMethod, List<Callback> callbacks
+    @Nullable HttpMethod httpMethod, List<Callback> callbacks,
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean deprecated
 ) implements Operation {}

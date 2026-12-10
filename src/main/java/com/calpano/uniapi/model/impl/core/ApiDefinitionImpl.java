@@ -14,10 +14,14 @@ public record ApiDefinitionImpl(
     List<Operation> operations, List<OperationGroup> groups,
     List<AuthScheme> auth,
     List<Resource> resources, List<Prompt> prompts,
-    @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, ParameterType> types
+    @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, ParameterType> types,
+    @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ServerInfo> servers,
+    @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable ContactInfo contact,
+    @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable LicenseInfo license
 ) implements ApiDefinition {
     public ApiDefinitionImpl {
-        // absent in JSON written before named types existed
+        // absent in JSON written before 2.0.0
         types = types == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(types));
+        servers = servers == null ? List.of() : List.copyOf(servers);
     }
 }

@@ -125,6 +125,7 @@ public class OpenApiImporter {
         ModelBuilder.ApiDefinitionBuilder api = ModelBuilder.api(name, version);
         if (openAPI.getInfo() != null && openAPI.getInfo().getDescription() != null)
             api.description(openAPI.getInfo().getDescription());
+        importInfoAndServers(openAPI, api);
         Ctx ctx = new Ctx(openAPI.getComponents() != null ? openAPI.getComponents() : new Components(), api);
 
         // Security schemes → API-level auth defaults
@@ -161,6 +162,28 @@ public class OpenApiImporter {
         buildGroupTree(openAPI.getTags(), groups).forEach(api::group);
         ungrouped.forEach(api::operation);
         return api.build();
+    }
+
+    private static void importInfoAndServers(OpenAPI openAPI, ModelBuilder.ApiDefinitionBuilder api) {
+        io.swagger.v3.oas.models.info.Info info = openAPI.getInfo();
+        if (info != null && info.getContact() != null) {
+            var c = info.getContact();
+            if (c.getName() != null || c.getUrl() != null || c.getEmail() != null)
+                api.contact(new ContactInfo(c.getName(), c.getUrl(), c.getEmail()));
+        }
+        if (info != null && info.getLicense() != null && info.getLicense().getName() != null
+                && !info.getLicense().getName().isBlank()) {
+            var l = info.getLicense();
+            api.license(new LicenseInfo(l.getName(), l.getIdentifier(), l.getUrl()));
+        }
+        if (openAPI.getServers() != null) {
+            for (var s : openAPI.getServers()) {
+                // swagger-parser adds "/" when a document declares no servers
+                if (s.getUrl() == null || s.getUrl().isBlank()) continue;
+                if ("/".equals(s.getUrl()) && s.getDescription() == null && openAPI.getServers().size() == 1) continue;
+                api.server(new ServerInfo(s.getUrl(), s.getDescription()));
+            }
+        }
     }
 
     /**
@@ -315,6 +338,7 @@ public class OpenApiImporter {
         String desc = op.getDescription() != null ? op.getDescription() : op.getSummary();
         if (desc != null) builder.description(desc);
         builder.httpMethod(toHttpMethod(httpMethodName));
+        if (Boolean.TRUE.equals(op.getDeprecated())) builder.deprecated();
 
         // Parameters: merge path-level + operation-level (operation wins on name clash)
         Map<String, io.swagger.v3.oas.models.parameters.Parameter> paramMap = new LinkedHashMap<>();

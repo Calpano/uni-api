@@ -5,8 +5,11 @@ import com.calpano.uniapi.model.auth.AuthScheme;
 import com.calpano.uniapi.model.auth.BearerAuth;
 import com.calpano.uniapi.model.auth.OAuthAuth;
 import com.calpano.uniapi.model.core.ApiDefinition;
+import com.calpano.uniapi.model.core.ContactInfo;
+import com.calpano.uniapi.model.core.LicenseInfo;
 import com.calpano.uniapi.model.core.Operation;
 import com.calpano.uniapi.model.core.OperationGroup;
+import com.calpano.uniapi.model.core.ServerInfo;
 import com.calpano.uniapi.model.param.ArrayType;
 import com.calpano.uniapi.model.param.BinaryType;
 import com.calpano.uniapi.model.param.BooleanType;
@@ -49,11 +52,39 @@ public class OpenApiSpecGenerator {
     public Map<String, Object> generate(ApiDefinition def, String serverUrl) {
         Map<String, Object> spec = new LinkedHashMap<>();
         spec.put("openapi", "3.0.3");
-        spec.put("info", Map.of("title", def.name(), "version", def.version()));
-
-        if (serverUrl != null && !serverUrl.isBlank()) {
-            spec.put("servers", List.of(Map.of("url", serverUrl)));
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("title", def.name());
+        info.put("version", def.version());
+        if (def.description() != null) info.put("description", def.description());
+        ContactInfo contact = def.contact();
+        if (contact != null) {
+            Map<String, Object> c = new LinkedHashMap<>();
+            if (contact.name() != null) c.put("name", contact.name());
+            if (contact.url() != null) c.put("url", contact.url());
+            if (contact.email() != null) c.put("email", contact.email());
+            info.put("contact", c);
         }
+        LicenseInfo license = def.license();
+        if (license != null) {
+            // 3.0.3 has no license identifier; its url is the closest
+            Map<String, Object> l = new LinkedHashMap<>();
+            l.put("name", license.name());
+            if (license.url() != null) l.put("url", license.url());
+            info.put("license", l);
+        }
+        spec.put("info", info);
+
+        // The live server comes first: it is where this spec was fetched from
+        List<Map<String, Object>> servers = new ArrayList<>();
+        if (serverUrl != null && !serverUrl.isBlank()) servers.add(Map.of("url", serverUrl));
+        for (ServerInfo s : def.servers()) {
+            if (s.url().equals(serverUrl)) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("url", s.url());
+            if (s.description() != null) m.put("description", s.description());
+            servers.add(m);
+        }
+        if (!servers.isEmpty()) spec.put("servers", servers);
 
         // ── security schemes (first auth scheme from the list) ────────────────
         AuthScheme primaryAuth = def.auth().isEmpty() ? null : def.auth().get(0);
@@ -99,6 +130,7 @@ public class OpenApiSpecGenerator {
         Map<String, Object> opObj = new LinkedHashMap<>();
         opObj.put("operationId", op.name());
         if (op.description() != null) opObj.put("summary", op.description());
+        if (op.deprecated()) opObj.put("deprecated", true);
 
         Map<String, Object> properties = new LinkedHashMap<>();
         List<String> required = new ArrayList<>();

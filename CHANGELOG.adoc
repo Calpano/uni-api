@@ -14,6 +14,7 @@ Versions follow https://semver.org[Semantic Versioning].
 An exhaustive `switch` over `ParameterType` needs a case for it.
 * `ApiDefinition` has a new method, `types()`.
 A class that implements `ApiDefinition` itself must implement it; `ApiDefinitionImpl` has a new record component.
+* `ApiDefinition` also has `servers()`, `contact()` and `license()`, and `Operation` has `deprecated()`, each with a new record component.
 
 === Added
 
@@ -25,6 +26,8 @@ Until swagger-parser supports 3.2, a 3.2 document is parsed as 3.1; features new
 * Nested groups in OpenAPI: each group becomes a tag, and a nested group's tag names its parent in `x-uniapi-parent`.
 The importer rebuilds the group tree from these tags.
 * Tag descriptions are imported as group descriptions.
+* API servers, contact and license (`ServerInfo`, `ContactInfo`, `LicenseInfo`), and a `deprecated` flag on operations.
+OpenAPI import and export keep them; the live REST spec shows them, after its own server.
 * Apache License 2.0, copyright IT-Beratung Dr. Max Völkel: `LICENSE`, `NOTICE`, and the license in the pom.
 
 === Fixed

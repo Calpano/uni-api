@@ -123,6 +123,7 @@ public class ModelBuilder {
         private @Nullable AuthScheme      auth        = null;
         private @Nullable HttpMethod      httpMethod  = null;
         private List<Callback>            callbacks   = new ArrayList<>();
+        private boolean                   deprecated  = false;
 
         private OperationBuilder(String name) { this.name = name; }
         public OperationBuilder description(String v)      { description = v; return this; }
@@ -132,9 +133,11 @@ public class ModelBuilder {
         public OperationBuilder auth(AuthScheme v)         { auth        = v; return this; }
         public OperationBuilder httpMethod(HttpMethod v)   { httpMethod  = v; return this; }
         public OperationBuilder callback(Callback v)       { callbacks.add(v); return this; }
+        public OperationBuilder deprecated()               { deprecated  = true; return this; }
+        public OperationBuilder deprecated(boolean v)      { deprecated  = v; return this; }
         public Operation build() {
             return new OperationImpl(name, description, List.copyOf(params), result,
-                    List.copyOf(errors), auth, httpMethod, List.copyOf(callbacks));
+                    List.copyOf(errors), auth, httpMethod, List.copyOf(callbacks), deprecated);
         }
     }
 
@@ -163,6 +166,9 @@ public class ModelBuilder {
         private List<Resource>       resources   = new ArrayList<>();
         private List<Prompt>         prompts     = new ArrayList<>();
         private final Map<String, ParameterType> types = new LinkedHashMap<>();
+        private List<ServerInfo>     servers     = new ArrayList<>();
+        private @Nullable ContactInfo contact    = null;
+        private @Nullable LicenseInfo license    = null;
 
         private ApiDefinitionBuilder(String name, String version) { this.name = name; this.version = version; }
         public ApiDefinitionBuilder description(String v)   { description = v;      return this; }
@@ -171,6 +177,10 @@ public class ModelBuilder {
         public ApiDefinitionBuilder auth(AuthScheme v)      { auth.add(v);          return this; }
         public ApiDefinitionBuilder resource(Resource v)    { resources.add(v);     return this; }
         public ApiDefinitionBuilder prompt(Prompt v)        { prompts.add(v);       return this; }
+        public ApiDefinitionBuilder server(ServerInfo v)    { servers.add(v);       return this; }
+        public ApiDefinitionBuilder server(String url)      { return server(new ServerInfo(url, null)); }
+        public ApiDefinitionBuilder contact(ContactInfo v)  { contact = v;          return this; }
+        public ApiDefinitionBuilder license(LicenseInfo v)  { license = v;          return this; }
         /** Registers a named type, to be referenced with {@link ParamBuilder#typeRef(String)}. */
         public ApiDefinitionBuilder type(String typeName, ParameterType v) {
             if (types.putIfAbsent(typeName, v) != null)
@@ -181,7 +191,8 @@ public class ModelBuilder {
         public ApiDefinition build() {
             ApiDefinition def = new ApiDefinitionImpl(name, version, description,
                     List.copyOf(operations), List.copyOf(groups), List.copyOf(auth),
-                    List.copyOf(resources), List.copyOf(prompts), types);
+                    List.copyOf(resources), List.copyOf(prompts), types,
+                    List.copyOf(servers), contact, license);
             checkTypeRefs(def);
             return def;
         }

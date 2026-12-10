@@ -25,6 +25,15 @@ public interface ApiDefinition {
     List<Resource> resources();
     /** Named LLM prompt templates (MCP Prompts; REST GET endpoints). */
     List<Prompt> prompts();
+
+    /** Where the API is published (OpenAPI {@code servers}); documentation only. */
+    List<ServerInfo> servers();
+
+    /** Who to contact about the API (OpenAPI {@code info.contact}). */
+    @Nullable ContactInfo contact();
+
+    /** The license the API is offered under (OpenAPI {@code info.license}). */
+    @Nullable LicenseInfo license();
     /**
      * Named types, referenced from anywhere in the API by a {@link TypeRef}; in insertion order.
      * Maps to {@code components/schemas} in OpenAPI.

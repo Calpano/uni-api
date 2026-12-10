@@ -21,4 +21,7 @@ public interface Operation {
     @Nullable HttpMethod httpMethod();
     /** REST webhooks. No CLI or MCP equivalent. */
     List<Callback> callbacks();
+
+    /** Whether callers should stop using this operation (OpenAPI {@code deprecated}). It still works. */
+    boolean deprecated();
 }
