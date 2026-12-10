@@ -14,15 +14,22 @@ import io.swagger.v3.oas.models.media.Schema;
 import io.swagger.v3.oas.models.parameters.RequestBody;
 import io.swagger.v3.oas.models.responses.ApiResponse;
 import io.swagger.v3.oas.models.security.SecurityScheme;
+import io.swagger.v3.parser.OpenAPIV3Parser;
 import io.swagger.v3.parser.core.models.ParseOptions;
 import io.swagger.v3.parser.core.models.SwaggerParseResult;
+import io.swagger.v3.parser.util.RemoteUrl;
 import org.jspecify.annotations.Nullable;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Imports an OpenAPI 3.x specification into the {@link ApiDefinition} model.
+ * Imports an OpenAPI specification (Swagger 2.0, OpenAPI 3.0, 3.1 and 3.2) into the {@link ApiDefinition} model.
  * <p>
  * Mapping summary:
  * <ul>
@@ -41,23 +48,68 @@ public class OpenApiImporter {
 
     /** Parses an OpenAPI file from disk (YAML or JSON), resolving all {@code $ref}s. */
     public static ApiDefinition fromFile(Path path) {
-        ParseOptions opts = resolveOptions();
-        SwaggerParseResult result = new OpenAPIParser().readLocation(path.toUri().toString(), null, opts);
-        return convert(requireParsed(result));
+        String location = path.toUri().toString();
+        String content;
+        try {
+            content = Files.readString(path);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot read OpenAPI spec " + path, e);
+        }
+        if (isOpenApi32(content)) return convert(requireParsed(parseAs31(content, location)));
+        return convert(requireParsed(new OpenAPIParser().readLocation(location, null, resolveOptions())));
     }
 
     /** Parses an OpenAPI document from a URL string, resolving all {@code $ref}s. */
     public static ApiDefinition fromUrl(String url) {
-        ParseOptions opts = resolveOptions();
-        SwaggerParseResult result = new OpenAPIParser().readLocation(url, null, opts);
+        SwaggerParseResult result = new OpenAPIParser().readLocation(url, null, resolveOptions());
+        if (result.getOpenAPI() == null) {
+            // swagger-parser rejects 3.2; only then fetch the text to see whether that is why
+            String content;
+            try {
+                content = RemoteUrl.urlToString(url, null);
+            } catch (Exception e) {
+                return convert(requireParsed(result));
+            }
+            if (isOpenApi32(content)) result = parseAs31(content, url);
+        }
         return convert(requireParsed(result));
     }
 
     /** Parses an OpenAPI document from a raw YAML/JSON string, resolving all {@code $ref}s. */
     public static ApiDefinition fromString(String content) {
-        ParseOptions opts = resolveOptions();
-        SwaggerParseResult result = new OpenAPIParser().readContents(content, null, opts);
-        return convert(requireParsed(result));
+        if (isOpenApi32(content)) return convert(requireParsed(parseAs31(content, null)));
+        return convert(requireParsed(new OpenAPIParser().readContents(content, null, resolveOptions())));
+    }
+
+    // ── OpenAPI 3.2 shim ──────────────────────────────────────────────────────
+    //
+    // No swagger-parser release reads OpenAPI 3.2 yet (2.1.49; see swagger-api/swagger-parser#2248).
+    // Until one does, a 3.2 document is parsed as 3.1, the same routing upstream PR #2401 proposes.
+    // This works because 3.2 is a compatible superset of 3.1. Features new in 3.2 (the QUERY method,
+    // additionalOperations, itemSchema, …) are not imported. Remove this shim once swagger-parser
+    // supports 3.2.
+
+    /** Top-level {@code openapi: 3.2.x} in YAML. */
+    private static final Pattern YAML_OAS_32 =
+            Pattern.compile("(?m)^openapi[ \\t]*:[ \\t]*[\"']?(3\\.2\\.\\d+)[\"']?[ \\t]*(?:#.*)?$");
+    /** {@code "openapi": "3.2.x"} in JSON. */
+    private static final Pattern JSON_OAS_32 = Pattern.compile("\"openapi\"\\s*:\\s*\"(3\\.2\\.\\d+)\"");
+    private static final String OAS_31 = "3.1.1";
+
+    static boolean isOpenApi32(String content) {
+        return versionMatcher(content).find();
+    }
+
+    private static Matcher versionMatcher(String content) {
+        return (content.stripLeading().startsWith("{") ? JSON_OAS_32 : YAML_OAS_32).matcher(content);
+    }
+
+    /** Parses a 3.2 document as 3.1, resolving relative {@code $ref}s against {@code location}. */
+    private static SwaggerParseResult parseAs31(String content, @Nullable String location) {
+        Matcher m = versionMatcher(content);
+        if (!m.find()) throw new IllegalArgumentException("Not an OpenAPI 3.2 document");
+        String as31 = content.substring(0, m.start(1)) + OAS_31 + content.substring(m.end(1));
+        return new OpenAPIV3Parser().readContents(as31, null, resolveOptions(), location);
     }
 
     // ── Core conversion ───────────────────────────────────────────────────────

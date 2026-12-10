@@ -123,4 +123,47 @@ class OpenApiImporterTest {
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("Param not found: " + name));
     }
+
+    // ── OpenAPI 3.2 shim ──────────────────────────────────────────────────────
+
+    @Test
+    void detectsOpenApi32() {
+        assertThat(OpenApiImporter.isOpenApi32("openapi: 3.2.0\ninfo: {}\n")).isTrue();
+        assertThat(OpenApiImporter.isOpenApi32("openapi: '3.2.1'  # comment\n")).isTrue();
+        assertThat(OpenApiImporter.isOpenApi32("info:\n  x: 1\nopenapi: \"3.2.0\"\n")).isTrue();
+        assertThat(OpenApiImporter.isOpenApi32("{\"info\":{},\"openapi\":\"3.2.0\"}")).isTrue();
+        assertThat(OpenApiImporter.isOpenApi32("  {\n  \"openapi\" : \"3.2.0\"\n}")).isTrue();
+
+        assertThat(OpenApiImporter.isOpenApi32("openapi: 3.1.0\n")).isFalse();
+        assertThat(OpenApiImporter.isOpenApi32("swagger: '2.0'\n")).isFalse();
+        assertThat(OpenApiImporter.isOpenApi32("info:\n  openapi: 3.2.0\n")).isFalse();  // not top-level
+    }
+
+    @Test
+    void importsOpenApi32() {
+        ApiDefinition imported = OpenApiImporter.fromString("""
+                openapi: 3.2.0
+                info:
+                  title: Three Two
+                  version: "1"
+                paths:
+                  /items/{id}:
+                    get:
+                      operationId: getItem
+                      parameters:
+                        - name: id
+                          in: path
+                          required: true
+                          schema: { type: string }
+                      responses:
+                        "200":
+                          description: ok
+                          content:
+                            application/json:
+                              schema: { type: string }
+                """);
+        assertThat(imported.name()).isEqualTo("Three Two");
+        assertThat(imported.operations()).hasSize(1);
+        assertThat(imported.operations().get(0).name()).isEqualTo("getItem");
+    }
 }

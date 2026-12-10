@@ -41,8 +41,6 @@ class OpenApiMassRoundTripTest {
      * and the test fails once it starts working, so the entry gets removed.
      */
     static final Map<String, String> KNOWN_GAPS = Map.of(
-            "docker-hub.yaml",
-            "OpenAPI 3.2 is not supported by swagger-parser 2.1.x, which the importer uses",
             "argo-cd.json",
             "the importer inlines every $ref (resolveFully), so the re-export grows from 375 KB to"
                     + " about 15 MB and exceeds the YAML parser's 3 MiB limit on re-import");
