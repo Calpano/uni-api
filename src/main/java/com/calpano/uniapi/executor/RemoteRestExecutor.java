@@ -33,7 +33,7 @@ import java.util.Collection;
  * An {@link IExecutor} that forwards each call as an HTTP request to a remote server, as the
  * {@link ApiDefinition} describes it.
  *
- * <h3>Mapping rules</h3>
+ * <h2>Mapping rules</h2>
  * <ul>
  *   <li>Method and path: {@link HttpPaths#methodOf} and {@link Operation#path()}, relative to the base URL</li>
  *   <li>An operation without a path: {@code POST /api/operations/{name}} with every argument in a JSON

@@ -8,6 +8,12 @@
     <artifactId>uniapi</artifactId>
     <version>2.0.0</version>
     <packaging>jar</packaging>
+    <name>uni-api</name>
+    <description>
+        Describe an API once, serve it as a REST server with a live OpenAPI spec, a CLI and an MCP server.
+        OpenAPI import and export.
+    </description>
+    <url>https://github.com/Calpano/uni-api</url>
 
     <organization>
         <name>IT-Beratung Dr. Max Völkel</name>
@@ -20,6 +26,21 @@
             <distribution>repo</distribution>
         </license>
     </licenses>
+    <!-- Metadata Maven Central requires on every published POM, as in ../kbase. -->
+    <developers>
+        <developer>
+            <name>Max Völkel</name>
+            <email>mv@maxvoelkel.de</email>
+            <organization>Calpano</organization>
+            <organizationUrl>https://calpano.com</organizationUrl>
+        </developer>
+    </developers>
+    <scm>
+        <connection>scm:git:https://github.com/Calpano/uni-api.git</connection>
+        <developerConnection>scm:git:git@github.com:Calpano/uni-api.git</developerConnection>
+        <url>https://github.com/Calpano/uni-api</url>
+        <tag>HEAD</tag>
+    </scm>
 
     <properties>
         <maven.compiler.release>21</maven.compiler.release>
@@ -117,7 +138,83 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.6.0</version>
             </plugin>
+            <!--
+              Release: mvn -P central-deploy -DperformRelease=true clean deploy
+              Central requires sources and javadoc next to every jar, so they are built always; the GPG
+              signature only in a release (profile sign-for-central). Same setup as ../kbase.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-source-plugin</artifactId>
+                <version>3.4.0</version>
+                <executions>
+                    <execution>
+                        <id>attach-sources</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>jar-no-fork</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-javadoc-plugin</artifactId>
+                <version>3.12.0</version>
+                <configuration>
+                    <locale>en</locale>
+                    <!-- JDK 23+ copies ~3.5 MB of web fonts into every javadoc jar; browsers fall back to system fonts. -->
+                    <additionalOptions>--no-fonts</additionalOptions>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>attach-javadocs</id>
+                        <goals>
+                            <goal>jar</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <!-- Replaces maven-deploy-plugin. Uploads wait in the Central Portal until published by hand. -->
+            <plugin>
+                <groupId>org.sonatype.central</groupId>
+                <artifactId>central-publishing-maven-plugin</artifactId>
+                <version>0.12.0</version>
+                <extensions>true</extensions>
+                <configuration>
+                    <publishingServerId>central</publishingServerId>
+                    <!-- Only MD5 + SHA1, Central's required set. -->
+                    <checksums>required</checksums>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>sign-for-central</id>
+            <activation>
+                <property><name>performRelease</name><value>true</value></property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.8</version>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 
 </project>

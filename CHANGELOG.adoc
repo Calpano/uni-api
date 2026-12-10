@@ -28,6 +28,7 @@ JSON written before 2.0.0 still reads, but its content types are dropped.
 
 === Added
 
+* Published on Maven Central as `com.calpano.uniapi:uniapi`, with sources and javadoc.
 * Named types: register a type once with `ApiDefinitionBuilder.type(name, type)` and refer to it with `ParamBuilder.typeRef(name)`, including from inside itself.
 `ApiDefinition.resolve(type)` follows a reference to the named type.
 They map to `components/schemas` and `$ref` in OpenAPI, and to `@type: "ref"` in JSON.

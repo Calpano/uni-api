@@ -80,9 +80,20 @@ annotation processors, no code generation, no separate spec file to keep in sync
 Every operation, parameter, type, and error response reflects exactly what the
 executor declared.
 
-== Install locally
+== Install
 
-Run the install script to build the jar and put it into your local Maven repository,
+uni-api is on Maven Central:
+
+[source,xml]
+----
+<dependency>
+    <groupId>com.calpano.uniapi</groupId>
+    <artifactId>uniapi</artifactId>
+    <version>2.0.0</version>
+</dependency>
+----
+
+To build it yourself, run the install script to build the jar and put it into your local Maven repository,
 so any local project can depend on it:
 
 [source,bash]
