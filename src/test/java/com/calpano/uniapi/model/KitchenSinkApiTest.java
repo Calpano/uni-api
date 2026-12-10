@@ -796,6 +796,18 @@ class KitchenSinkApiTest {
         assertThat(oauth.flows().get(0).localRedirect()).isNotNull();
     }
 
+    /** doc/migrate-1.x-to-2.0.0.adoc promises this: 1.1.0 JSON reads, its content types become the default format. */
+    @Test void jsonWrittenBy110StillReads() throws IOException {
+        String old = Files.readString(Path.of("src/test/resources/kitchen-sink-api-1.1.0.json"));
+        ApiDefinition def = ModelBuilder.fromJson(old, ApiDefinition.class);
+        assertThat(def.operations().stream().map(Operation::name).toList())
+                .isEqualTo(KITCHEN_SINK.operations().stream().map(Operation::name).toList());
+        assertThat(def.types()).isEmpty();
+        for (Operation op : def.operations())
+            if (op.result() != null)
+                assertThat(op.result().formats()).containsExactly(Formats.defaultFor(op.result().type()));
+    }
+
     @Test void writeJsonToFile() throws IOException {
         Path out = Path.of("src/test/resources/kitchen-sink-api.json");
         Files.writeString(out, KITCHEN_SINK_JSON);

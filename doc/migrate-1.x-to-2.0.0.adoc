@@ -1,0 +1,248 @@
+= Migrating from 1.x to 2.0.0
+:toc:
+
+What to change when you move from uni-api 1.1.0 to 2.0.0, in the order you will meet it: first what stops your code from compiling, then what behaves differently at run time.
+The link:../CHANGELOG.adoc[changelog] lists every change; this guide covers only those that need something from you.
+
+== Checklist
+
+. Bump the dependency to `2.0.0`.
+. Replace `ModelBuilder2` by `ModelBuilder`.
+. Replace `contentType(…)` and `acceptableContentType(…)` on result builders by `format(…)`.
+. If you construct records or implement model interfaces yourself, add the new components and methods.
+. If you `switch` over `ParameterType`, add a case for `TypeRef`.
+. If an operation offers formats other than JSON, YAML, NDJSON, CSV, TSV and text, override the new `IExecutor.execute(op, args, format)`.
+. Tell REST clients that the `{"value": …}` envelope is gone.
+. Check scripts that call your CLI: exit codes and the default output have changed.
+. Check consumers of exported OpenAPI files: they are 3.1.1 now.
+
+[[dependency]]
+== The dependency
+
+[source,xml]
+----
+<dependency>
+    <groupId>com.calpano.uniapi</groupId>
+    <artifactId>uniapi</artifactId>
+    <version>2.0.0</version>
+</dependency>
+----
+
+uni-api 2.0.0 is licensed under the Apache License 2.0.
+
+[[compile]]
+== Changes that break compilation
+
+[[model-builder]]
+=== `ModelBuilder2` is `ModelBuilder`
+
+The builder has its plain name.
+Replace the class name in imports, static imports and javadoc links:
+
+[source,shell]
+----
+grep -rl ModelBuilder2 src | xargs sed -i '' 's/ModelBuilder2/ModelBuilder/g'   # macOS
+grep -rl ModelBuilder2 src | xargs sed -i 's/ModelBuilder2/ModelBuilder/g'      # GNU
+----
+
+The methods are the same.
+
+[[formats]]
+=== A result has formats instead of content types
+
+`OperationResult.contentType()` and `acceptableContentTypes()` are gone.
+`formats()` replaces both: the formats the result comes in, the default first.
+On the builder, `contentType(…)` and `acceptableContentType(…)` become `format(…)`.
+
+In 1.1.0 these fields were documentation only: REST always answered JSON, and the CLI and MCP printed `toString()`.
+In 2.0.0 they are what the adapters do, so choose them by what callers should get:
+
+[cols="2,2,3",options="header"]
+|===
+| 1.1.0 | 2.0.0 | Notes
+
+| no `contentType`
+| nothing
+| The default is JSON, or `application/octet-stream` for a binary result.
+
+| `.contentType("application/json")`
+| nothing, or `.format(Formats.JSON)`
+|
+
+| `.contentType("text/plain")`
+| `.format(Formats.TEXT)`, or nothing
+| With `TEXT` first, REST answers `text/plain` and a string result as it is.
+Without it, REST answers the string as JSON, `"hello"`.
+The CLI prints a string as it is either way.
+
+| `.acceptableContentType("text/csv")`
+| `.format(Formats.CSV)`
+| uni-api writes the CSV from the value; the result type must be an array of flat objects or of scalars.
+
+| `.acceptableContentType("application/xml")`
+| `.format("application/xml")`
+| uni-api cannot write XML, so the operation must; see <<produced>>.
+|===
+
+Before:
+
+[source,java]
+----
+result(arrayType(typeRef("Order")).build())
+    .contentType("application/json")
+    .acceptableContentType("text/csv")
+    .build()
+----
+
+After:
+
+[source,java]
+----
+import com.calpano.uniapi.model.Formats;
+
+result(arrayType(typeRef("Order")).build())
+    .format(Formats.JSON)
+    .format(Formats.CSV)
+    .build()
+----
+
+`format(String mediaType)` accepts any media type: one uni-api can render becomes a rendered format, any other a produced one.
+`build()` now rejects formats that cannot work, such as CSV of a nested object or JSON of a blob, with a message naming the operation.
+
+Code that read the old fields reads `defaultFormat().mediaType()` or `formats()` instead:
+
+[source,java]
+----
+String mediaType = op.result().defaultFormat().mediaType();   // was op.result().contentType()
+----
+
+`BlobType.contentType()` and its builder method are unchanged: they describe a binary parameter, not a result.
+
+See link:content-negotiation.adoc[content negotiation] for the whole design.
+
+[[records]]
+=== New record components and interface methods
+
+This affects you only if you call the record constructors in `model.impl` directly or implement the model interfaces yourself.
+Code that uses the builders needs no change.
+
+[cols="2,3",options="header"]
+|===
+| Type | New
+
+| `ApiDefinition`
+| `types()`, `servers()`, `contact()`, `license()`, `resolve(type)`, `descriptionOf(type)`; four new components on `ApiDefinitionImpl`
+
+| `Operation`
+| `deprecated()`; a `boolean deprecated` component on `OperationImpl`
+
+| `OperationResult`
+| `formats()` and `defaultFormat()` instead of `contentType()` and `acceptableContentTypes()`; `OperationResultImpl(type, formats, streaming)`
+
+| `ParameterType`
+| `description()` and `withDescription(…)`; every type record has a trailing `description` component
+|===
+
+The constructors of `BooleanTypeImpl`, `StreamInTypeImpl` and `StreamOutTypeImpl` without arguments still exist, as does `TypeRefImpl(name)`.
+
+[[typeref]]
+=== `TypeRef` is a new `ParameterType`
+
+`ParameterType` is sealed, so an exhaustive `switch` over it fails to compile until it handles `TypeRef`, a reference to a named type.
+Usually the right case resolves the reference and goes on with the named type:
+
+[source,java]
+----
+case TypeRef ref -> describe(def.resolve(ref));
+----
+
+`ApiDefinition.resolve(type)` returns the type itself when it is not a reference.
+An API that registers no named types (`ApiDefinitionBuilder.type(name, type)`) contains no `TypeRef`, but an imported OpenAPI document does whenever it has `components/schemas`.
+
+[[runtime]]
+== Changes in behaviour
+
+[[produced]]
+=== Formats the operation writes itself
+
+uni-api renders JSON, YAML, NDJSON, CSV, TSV and text from the value `execute` returns.
+For any other format, such as XML, PDF, PNG or Markdown, the operation has to write the bytes.
+It learns the chosen format through a new overload of `IExecutor.execute`:
+
+[source,java]
+----
+@Override
+public ExecutionOutcome execute(Operation op, Map<String, Object> args, ResultFormat format) {
+    if (op.name().equals("report") && format.name().equals("pdf"))
+        return new ExecutionOutcome.Success(pdfBytes(args));   // byte[] or InputStream; a String for text formats
+    return execute(op, args);                                   // rendered formats: return the value
+}
+----
+
+The default implementation ignores the format and calls `execute(op, args)`.
+That is right for executors whose operations have only rendered formats, which is every executor written for 1.1.0 that has not declared others.
+If an operation declares a produced format and the executor returns a plain value for it, REST answers 500 with the code `RESULT_FORMAT`.
+
+[[rest]]
+=== REST
+
+* *The envelope is gone.*
+A successful call answered `{"value": <result>}`; it now answers the result itself, as the generated OpenAPI document always said.
+A client that read `response.value` reads the body:
++
+[source,javascript]
+----
+const orders = await res.json();        // was (await res.json()).value
+----
+* *No result, no body.*
+An operation without a result answers `204 No Content` instead of `{"value": null}`.
+* *`Accept` matters.*
+The server answers in the format the `Accept` header asks for.
+When none of the operation's formats fits, it answers `406 Not Acceptable` with the formats it has.
+A client that sends no `Accept`, or `*/*`, gets the default format, so most clients see no change.
+* Errors are JSON as before.
+
+[[cli]]
+=== CLI
+
+* *Exit codes.*
+A failed operation used to exit with 0.
+It now exits with the exit code of its `OperationError`: the one set with `exitCode(…)`, else the default of its category, else 1.
+A script that checked the output for `Error [` can check the exit code instead; one that relied on 0 must expect failures.
+* *Default output.*
+A string result is printed as it is, as before.
+A structured result used to be printed with Java's `toString()`, as `{id=1, item=tea}`.
+It is now shown as `gh` shows it: an aligned table with a header on a terminal, and tab-separated lines without a header in a pipe.
+Scripts that want JSON pass `--json`.
+* *New options.*
+An operation whose result has more than one format, counting the text view, gets `--format <name>`, and `--json` if JSON is among them.
+If the operation has a parameter named `format` or `json`, the parameter keeps its name; the option is then `--output-format`, without `--json`.
+* *A `main` method* should create the runner with `UniApiCliRunner.forSystem(executor)`.
+It knows whether standard output is a terminal and can write binary results to it.
+The constructors of 1.1.0 still work; they detect the terminal, but refuse binary results.
+
+[[mcp]]
+=== MCP
+
+* A structured result is JSON text instead of `toString()`; a string is its text, as before.
+* A tool whose result has more than one format gets an optional `format` argument (`output_format` if the operation has a parameter named `format`).
+* An image result is `image` content, another binary result a `resource` with a blob.
+* Tool input schemas now carry parameter descriptions, and fall back to the description of a parameter's type.
+
+[[openapi]]
+=== OpenAPI
+
+* `OpenApiExporter` and the live `/openapi.json` and `/openapi.yaml` write OpenAPI 3.1.1 instead of 3.0.3.
+Tools that read only 3.0 need updating; most current generators and viewers read 3.1.
+* A response with several media types is exported with one `content` entry per format, each with its schema.
+* Imports keep more than before: named schemas as `TypeRef`, schema descriptions, servers, contact, license, `deprecated`, nested tags, and every response media type.
+Code that walks an imported `ApiDefinition` meets `TypeRef` (see <<typeref>>), and an imported operation may now have formats that its server, not uni-api, produces.
+`RemoteRestExecutor` handles those: it forwards the chosen media type.
+
+[[json]]
+=== Saved `ApiDefinition` JSON
+
+JSON written by 1.1.0 still reads.
+Fields that are new in 2.0.0 take their defaults when absent.
+A result's `contentType` and `acceptableContentTypes` are ignored, so such results become JSON-only.
+To keep other formats, add them in the builder and write the JSON again.

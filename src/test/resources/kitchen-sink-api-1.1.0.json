@@ -1,0 +1,1088 @@
+{
+  "name" : "devops-platform",
+  "version" : "3.0",
+  "description" : "Kitchen-sink DevOps Platform API — exercises every uniapi2 feature",
+  "operations" : [ {
+    "name" : "version",
+    "description" : "Return the API server version string",
+    "params" : [ ],
+    "result" : {
+      "type" : {
+        "@type" : "string",
+        "enumValues" : [ ]
+      },
+      "contentType" : "text/plain",
+      "acceptableContentTypes" : [ ],
+      "streaming" : false
+    },
+    "errors" : [ ],
+    "httpMethod" : "GET",
+    "callbacks" : [ ]
+  }, {
+    "name" : "healthCheck",
+    "description" : "Readiness and liveness probe",
+    "params" : [ ],
+    "result" : {
+      "type" : {
+        "@type" : "object",
+        "properties" : {
+          "status" : {
+            "@type" : "string",
+            "enumValues" : [ "ok", "degraded", "down" ]
+          },
+          "uptime" : {
+            "@type" : "number",
+            "minValue" : 0.0,
+            "enumValues" : [ ]
+          },
+          "components" : {
+            "@type" : "object",
+            "properties" : { },
+            "required" : [ ],
+            "additionalProperties" : true
+          }
+        },
+        "required" : [ ],
+        "additionalProperties" : false
+      },
+      "contentType" : "application/json",
+      "acceptableContentTypes" : [ ],
+      "streaming" : false
+    },
+    "errors" : [ {
+      "code" : "NOT_IMPLEMENTED",
+      "message" : "Health endpoint not available on this deployment",
+      "category" : "NOT_IMPLEMENTED"
+    }, {
+      "code" : "SERVICE_UNAVAILABLE",
+      "message" : "Service is starting up or shutting down",
+      "category" : "SERVICE_UNAVAILABLE"
+    } ],
+    "httpMethod" : "GET",
+    "callbacks" : [ ]
+  }, {
+    "name" : "exec",
+    "description" : "Execute an arbitrary CLI command (CLI adapter only)",
+    "params" : [ {
+      "@type" : "positional",
+      "name" : "command",
+      "description" : "Command to run",
+      "required" : true,
+      "allowNull" : false,
+      "index" : 0,
+      "type" : {
+        "@type" : "string",
+        "minLength" : 1,
+        "enumValues" : [ ]
+      }
+    }, {
+      "@type" : "positional",
+      "name" : "arg",
+      "description" : "Optional extra argument",
+      "required" : false,
+      "allowNull" : false,
+      "index" : 1,
+      "type" : {
+        "@type" : "string",
+        "enumValues" : [ ]
+      }
+    } ],
+    "result" : {
+      "type" : {
+        "@type" : "string",
+        "enumValues" : [ ]
+      },
+      "contentType" : "text/plain",
+      "acceptableContentTypes" : [ ],
+      "streaming" : true
+    },
+    "errors" : [ {
+      "code" : "EXEC_FAILED",
+      "message" : "Command returned non-zero exit code",
+      "exitCode" : 1,
+      "category" : "SERVER_ERROR"
+    } ],
+    "httpMethod" : "POST",
+    "callbacks" : [ ]
+  } ],
+  "groups" : [ {
+    "name" : "artifacts",
+    "description" : "Artifact storage and retrieval",
+    "operations" : [ {
+      "name" : "uploadArtifact",
+      "description" : "Upload a binary artifact to the registry",
+      "params" : [ {
+        "@type" : "single",
+        "name" : "projectId",
+        "required" : true,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "minLength" : 1,
+          "maxLength" : 64,
+          "pattern" : "^[a-z0-9_-]+$",
+          "enumValues" : [ ]
+        },
+        "binding" : "PATH"
+      }, {
+        "@type" : "single",
+        "name" : "artifactType",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "enumValues" : [ "binary", "container", "package", "report" ]
+        },
+        "binding" : "QUERY"
+      }, {
+        "@type" : "flag",
+        "name" : "overwrite",
+        "description" : "Overwrite if an artifact with the same name exists",
+        "required" : false,
+        "allowNull" : false,
+        "shortAlias" : "f"
+      }, {
+        "@type" : "single",
+        "name" : "content",
+        "required" : true,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "blob",
+          "encodings" : [ "BASE64", "FILE_PATH" ],
+          "contentType" : "application/octet-stream"
+        },
+        "binding" : "BODY"
+      }, {
+        "@type" : "single",
+        "name" : "stream",
+        "description" : "Alternative: pipe raw bytes directly",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "streamIn"
+        },
+        "binding" : "BODY"
+      }, {
+        "@type" : "list",
+        "name" : "tags",
+        "description" : "Metadata tags to attach",
+        "required" : false,
+        "allowNull" : false,
+        "itemType" : {
+          "@type" : "string",
+          "maxLength" : 64,
+          "enumValues" : [ ]
+        },
+        "minSize" : 0,
+        "maxSize" : 20
+      } ],
+      "result" : {
+        "type" : {
+          "@type" : "object",
+          "properties" : {
+            "artifactId" : {
+              "@type" : "string",
+              "format" : "uuid",
+              "enumValues" : [ ]
+            },
+            "size" : {
+              "@type" : "integer",
+              "minValue" : 0,
+              "enumValues" : [ ]
+            },
+            "checksum" : {
+              "@type" : "string",
+              "enumValues" : [ ]
+            }
+          },
+          "required" : [ "artifactId", "size" ],
+          "additionalProperties" : false
+        },
+        "contentType" : "application/json",
+        "acceptableContentTypes" : [ "application/xml" ],
+        "streaming" : false
+      },
+      "errors" : [ {
+        "code" : "INVALID_ARTIFACT",
+        "message" : "Artifact content is malformed or too large",
+        "category" : "CLIENT_INPUT"
+      }, {
+        "code" : "ARTIFACT_CONFLICT",
+        "message" : "An artifact with this name already exists",
+        "category" : "CONFLICT"
+      }, {
+        "code" : "UPLOAD_FAILED",
+        "message" : "Internal storage error",
+        "category" : "SERVER_ERROR"
+      }, {
+        "code" : "RATE_LIMITED",
+        "message" : "Upload quota exceeded",
+        "category" : "RATE_LIMITED"
+      } ],
+      "auth" : {
+        "@type" : "bearer",
+        "issuer" : "https://auth.devops.example.com"
+      },
+      "httpMethod" : "POST",
+      "callbacks" : [ {
+        "name" : "artifactReady",
+        "description" : "Called when the artifact has been processed and is ready to download",
+        "urlExpression" : "{$request.body#/callbackUrl}",
+        "payload" : {
+          "name" : "artifactReady",
+          "description" : "Callback payload sent when an artifact finishes processing",
+          "params" : [ {
+            "@type" : "single",
+            "name" : "artifactId",
+            "required" : true,
+            "allowNull" : false,
+            "type" : {
+              "@type" : "string",
+              "enumValues" : [ ]
+            }
+          }, {
+            "@type" : "single",
+            "name" : "status",
+            "required" : false,
+            "allowNull" : false,
+            "type" : {
+              "@type" : "string",
+              "enumValues" : [ "ready", "failed" ]
+            }
+          }, {
+            "@type" : "single",
+            "name" : "downloadUrl",
+            "required" : false,
+            "allowNull" : false,
+            "type" : {
+              "@type" : "string",
+              "format" : "uri",
+              "enumValues" : [ ]
+            }
+          } ],
+          "errors" : [ ],
+          "callbacks" : [ ]
+        }
+      } ]
+    }, {
+      "name" : "listArtifacts",
+      "description" : "List artifacts with filtering, cursor-based pagination, and score range",
+      "params" : [ {
+        "@type" : "single",
+        "name" : "projectId",
+        "required" : true,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "enumValues" : [ ]
+        },
+        "binding" : "PATH"
+      }, {
+        "@type" : "single",
+        "name" : "type",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "enumValues" : [ "binary", "container", "package", "report" ]
+        },
+        "binding" : "QUERY"
+      }, {
+        "@type" : "single",
+        "name" : "limit",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "integer",
+          "minValue" : 1,
+          "maxValue" : 100,
+          "enumValues" : [ ]
+        },
+        "binding" : "QUERY"
+      }, {
+        "@type" : "single",
+        "name" : "cursor",
+        "description" : "Opaque pagination cursor from a previous response",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "enumValues" : [ ]
+        },
+        "binding" : "QUERY"
+      }, {
+        "@type" : "single",
+        "name" : "includeDeleted",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "boolean"
+        },
+        "binding" : "QUERY"
+      }, {
+        "@type" : "single",
+        "name" : "minScore",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "number",
+          "minValue" : 0.0,
+          "maxValue" : 1.0,
+          "enumValues" : [ ]
+        },
+        "binding" : "QUERY"
+      } ],
+      "result" : {
+        "type" : {
+          "@type" : "array",
+          "items" : {
+            "@type" : "object",
+            "properties" : {
+              "artifactId" : {
+                "@type" : "string",
+                "format" : "uuid",
+                "enumValues" : [ ]
+              },
+              "name" : {
+                "@type" : "string",
+                "enumValues" : [ ]
+              },
+              "type" : {
+                "@type" : "string",
+                "enumValues" : [ ]
+              },
+              "score" : {
+                "@type" : "number",
+                "minValue" : 0.0,
+                "maxValue" : 1.0,
+                "enumValues" : [ ]
+              }
+            },
+            "required" : [ ],
+            "additionalProperties" : false
+          },
+          "minItems" : 0
+        },
+        "contentType" : "application/json",
+        "acceptableContentTypes" : [ ],
+        "streaming" : false
+      },
+      "errors" : [ {
+        "code" : "PROJECT_NOT_FOUND",
+        "message" : "Project does not exist",
+        "category" : "NOT_FOUND"
+      }, {
+        "code" : "RATE_LIMITED",
+        "message" : "Too many requests",
+        "category" : "RATE_LIMITED"
+      } ],
+      "httpMethod" : "GET",
+      "callbacks" : [ ]
+    }, {
+      "name" : "downloadArtifact",
+      "description" : "Stream a raw artifact to the caller",
+      "params" : [ {
+        "@type" : "single",
+        "name" : "artifactId",
+        "required" : true,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "format" : "uuid",
+          "enumValues" : [ ]
+        },
+        "binding" : "PATH"
+      }, {
+        "@type" : "single",
+        "name" : "format",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "enumValues" : [ "raw", "compressed", "base64" ]
+        },
+        "binding" : "QUERY"
+      } ],
+      "result" : {
+        "type" : {
+          "@type" : "streamOut"
+        },
+        "contentType" : "application/octet-stream",
+        "acceptableContentTypes" : [ ],
+        "streaming" : true
+      },
+      "errors" : [ {
+        "code" : "ARTIFACT_NOT_FOUND",
+        "message" : "No artifact with that ID",
+        "category" : "NOT_FOUND"
+      }, {
+        "code" : "FORBIDDEN",
+        "message" : "Caller lacks download permission",
+        "category" : "FORBIDDEN"
+      } ],
+      "httpMethod" : "GET",
+      "callbacks" : [ ]
+    } ],
+    "nested" : [ {
+      "name" : "docker",
+      "description" : "Docker registry operations",
+      "operations" : [ {
+        "name" : "pushImage",
+        "description" : "Push a Docker image layer stream to a registry",
+        "params" : [ {
+          "@type" : "single",
+          "name" : "registry",
+          "required" : true,
+          "allowNull" : false,
+          "type" : {
+            "@type" : "string",
+            "minLength" : 1,
+            "pattern" : "^[a-z0-9][a-z0-9.-]*$",
+            "enumValues" : [ ]
+          },
+          "binding" : "PATH"
+        }, {
+          "@type" : "single",
+          "name" : "repository",
+          "required" : true,
+          "allowNull" : false,
+          "type" : {
+            "@type" : "string",
+            "enumValues" : [ ]
+          },
+          "binding" : "PATH"
+        }, {
+          "@type" : "single",
+          "name" : "tag",
+          "required" : false,
+          "allowNull" : false,
+          "type" : {
+            "@type" : "string",
+            "enumValues" : [ ]
+          },
+          "binding" : "QUERY"
+        }, {
+          "@type" : "single",
+          "name" : "registryToken",
+          "description" : "Registry authentication token",
+          "required" : false,
+          "allowNull" : false,
+          "source" : "AUTH",
+          "type" : {
+            "@type" : "secret",
+            "delivery" : [ "ENV_VAR", "HEADER", "PROMPT" ]
+          },
+          "binding" : "HEADER"
+        }, {
+          "@type" : "single",
+          "name" : "imageData",
+          "description" : "OCI image archive as a tar stream",
+          "required" : true,
+          "allowNull" : false,
+          "type" : {
+            "@type" : "streamIn"
+          },
+          "binding" : "BODY"
+        } ],
+        "result" : {
+          "type" : {
+            "@type" : "object",
+            "properties" : {
+              "digest" : {
+                "@type" : "string",
+                "enumValues" : [ ]
+              },
+              "layers" : {
+                "@type" : "integer",
+                "minValue" : 0,
+                "enumValues" : [ ]
+              }
+            },
+            "required" : [ ],
+            "additionalProperties" : false
+          },
+          "contentType" : "application/json",
+          "acceptableContentTypes" : [ ],
+          "streaming" : false
+        },
+        "errors" : [ {
+          "code" : "UNAUTHORIZED",
+          "message" : "Registry credentials invalid or missing",
+          "category" : "UNAUTHORIZED"
+        }, {
+          "code" : "INVALID_IMAGE",
+          "message" : "Image tar is malformed",
+          "category" : "CLIENT_INPUT"
+        }, {
+          "code" : "REGISTRY_ERROR",
+          "message" : "Registry returned an unexpected error",
+          "category" : "SERVER_ERROR"
+        } ],
+        "auth" : {
+          "@type" : "apiKey",
+          "headerName" : "X-Registry-Auth"
+        },
+        "httpMethod" : "POST",
+        "callbacks" : [ ]
+      }, {
+        "name" : "pullImage",
+        "description" : "Download a Docker image from a registry",
+        "params" : [ {
+          "@type" : "single",
+          "name" : "registry",
+          "required" : true,
+          "allowNull" : false,
+          "type" : {
+            "@type" : "string",
+            "enumValues" : [ ]
+          },
+          "binding" : "PATH"
+        }, {
+          "@type" : "single",
+          "name" : "repository",
+          "required" : true,
+          "allowNull" : false,
+          "type" : {
+            "@type" : "string",
+            "enumValues" : [ ]
+          },
+          "binding" : "PATH"
+        }, {
+          "@type" : "single",
+          "name" : "tag",
+          "required" : false,
+          "allowNull" : false,
+          "type" : {
+            "@type" : "string",
+            "enumValues" : [ ]
+          },
+          "binding" : "QUERY"
+        }, {
+          "@type" : "single",
+          "name" : "platform",
+          "required" : false,
+          "allowNull" : false,
+          "type" : {
+            "@type" : "string",
+            "enumValues" : [ "linux/amd64", "linux/arm64", "windows/amd64" ]
+          },
+          "binding" : "QUERY"
+        } ],
+        "result" : {
+          "type" : {
+            "@type" : "streamOut"
+          },
+          "contentType" : "application/octet-stream",
+          "acceptableContentTypes" : [ ],
+          "streaming" : true
+        },
+        "errors" : [ {
+          "code" : "IMAGE_NOT_FOUND",
+          "message" : "No image with that tag",
+          "category" : "NOT_FOUND"
+        }, {
+          "code" : "UNAUTHORIZED",
+          "message" : "Pull credentials invalid",
+          "category" : "UNAUTHORIZED"
+        } ],
+        "httpMethod" : "GET",
+        "callbacks" : [ ]
+      } ],
+      "nested" : [ ]
+    } ]
+  }, {
+    "name" : "pipelines",
+    "description" : "CI/CD pipeline lifecycle management",
+    "operations" : [ {
+      "name" : "triggerPipeline",
+      "description" : "Start a CI/CD pipeline run with a full configuration object",
+      "params" : [ {
+        "@type" : "single",
+        "name" : "org",
+        "required" : true,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "enumValues" : [ ]
+        },
+        "binding" : "PATH"
+      }, {
+        "@type" : "single",
+        "name" : "project",
+        "required" : true,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "enumValues" : [ ]
+        },
+        "binding" : "PATH"
+      }, {
+        "@type" : "single",
+        "name" : "branch",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "enumValues" : [ ]
+        },
+        "binding" : "QUERY"
+      }, {
+        "@type" : "single",
+        "name" : "config",
+        "required" : true,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "object",
+          "properties" : {
+            "steps" : {
+              "@type" : "array",
+              "items" : {
+                "@type" : "object",
+                "properties" : {
+                  "name" : {
+                    "@type" : "string",
+                    "minLength" : 1,
+                    "enumValues" : [ ]
+                  },
+                  "image" : {
+                    "@type" : "string",
+                    "enumValues" : [ ]
+                  },
+                  "commands" : {
+                    "@type" : "array",
+                    "items" : {
+                      "@type" : "string",
+                      "enumValues" : [ ]
+                    },
+                    "minItems" : 0
+                  },
+                  "env" : {
+                    "@type" : "object",
+                    "properties" : { },
+                    "required" : [ ],
+                    "additionalProperties" : true
+                  }
+                },
+                "required" : [ ],
+                "additionalProperties" : false
+              },
+              "minItems" : 1
+            },
+            "timeout" : {
+              "@type" : "integer",
+              "minValue" : 60,
+              "maxValue" : 86400,
+              "enumValues" : [ ]
+            },
+            "env" : {
+              "@type" : "object",
+              "properties" : { },
+              "required" : [ ],
+              "additionalProperties" : true
+            },
+            "notifications" : {
+              "@type" : "array",
+              "items" : {
+                "@type" : "string",
+                "format" : "email",
+                "enumValues" : [ ]
+              },
+              "minItems" : 0
+            }
+          },
+          "required" : [ "steps" ],
+          "additionalProperties" : false
+        },
+        "binding" : "BODY"
+      }, {
+        "@type" : "single",
+        "name" : "callbackUrl",
+        "description" : "URL to POST a pipelineCompleted event when the run finishes",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "format" : "uri",
+          "enumValues" : [ ]
+        },
+        "binding" : "BODY"
+      } ],
+      "result" : {
+        "type" : {
+          "@type" : "object",
+          "properties" : {
+            "runId" : {
+              "@type" : "string",
+              "format" : "uuid",
+              "enumValues" : [ ]
+            },
+            "queuePosition" : {
+              "@type" : "integer",
+              "minValue" : 0,
+              "enumValues" : [ ]
+            }
+          },
+          "required" : [ "runId" ],
+          "additionalProperties" : false
+        },
+        "contentType" : "application/json",
+        "acceptableContentTypes" : [ ],
+        "streaming" : false
+      },
+      "errors" : [ {
+        "code" : "PROJECT_NOT_FOUND",
+        "message" : "Project or org not found",
+        "category" : "NOT_FOUND"
+      }, {
+        "code" : "INVALID_CONFIG",
+        "message" : "Pipeline configuration is invalid",
+        "category" : "UNPROCESSABLE"
+      }, {
+        "code" : "QUOTA_EXCEEDED",
+        "message" : "Concurrent run limit reached",
+        "category" : "RATE_LIMITED"
+      }, {
+        "code" : "PIPELINE_UNAVAILABLE",
+        "message" : "Pipeline service temporarily unavailable",
+        "category" : "SERVICE_UNAVAILABLE"
+      } ],
+      "auth" : {
+        "@type" : "oauth",
+        "flows" : [ {
+          "@type" : "oauthFlow",
+          "type" : "AUTHORIZATION_CODE_PKCE",
+          "tokenUrl" : "https://auth.devops.example.com/token",
+          "scopes" : {
+            "write:pipelines" : "Trigger pipelines"
+          }
+        } ],
+        "requiredScopes" : [ "write:pipelines" ]
+      },
+      "httpMethod" : "POST",
+      "callbacks" : [ {
+        "name" : "pipelineCompleted",
+        "description" : "Called when the pipeline run reaches a terminal state",
+        "urlExpression" : "{$request.body#/callbackUrl}",
+        "payload" : {
+          "name" : "pipelineCompleted",
+          "description" : "Callback payload sent when a pipeline run finishes",
+          "params" : [ {
+            "@type" : "single",
+            "name" : "runId",
+            "required" : true,
+            "allowNull" : false,
+            "type" : {
+              "@type" : "string",
+              "enumValues" : [ ]
+            }
+          }, {
+            "@type" : "single",
+            "name" : "conclusion",
+            "required" : false,
+            "allowNull" : false,
+            "type" : {
+              "@type" : "string",
+              "enumValues" : [ "success", "failure", "cancelled", "skipped" ]
+            }
+          }, {
+            "@type" : "single",
+            "name" : "durationMs",
+            "required" : false,
+            "allowNull" : false,
+            "type" : {
+              "@type" : "integer",
+              "minValue" : 0,
+              "enumValues" : [ ]
+            }
+          } ],
+          "errors" : [ ],
+          "callbacks" : [ ]
+        }
+      } ]
+    }, {
+      "name" : "getPipelineStatus",
+      "description" : "Stream live pipeline run status events (SSE)",
+      "params" : [ {
+        "@type" : "single",
+        "name" : "runId",
+        "required" : true,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "format" : "uuid",
+          "enumValues" : [ ]
+        },
+        "binding" : "PATH"
+      }, {
+        "@type" : "flag",
+        "name" : "verbose",
+        "description" : "Include step-level log lines in the stream",
+        "required" : false,
+        "allowNull" : false,
+        "shortAlias" : "v"
+      }, {
+        "@type" : "list",
+        "name" : "fields",
+        "description" : "Restrict which status fields to include in each event",
+        "required" : false,
+        "allowNull" : false,
+        "itemType" : {
+          "@type" : "string",
+          "enumValues" : [ ]
+        },
+        "minSize" : 0,
+        "maxSize" : 20
+      } ],
+      "result" : {
+        "type" : {
+          "@type" : "object",
+          "properties" : {
+            "phase" : {
+              "@type" : "string",
+              "enumValues" : [ "queued", "running", "succeeded", "failed", "cancelled" ]
+            },
+            "step" : {
+              "@type" : "string",
+              "enumValues" : [ ]
+            },
+            "progress" : {
+              "@type" : "number",
+              "minValue" : 0.0,
+              "maxValue" : 1.0,
+              "enumValues" : [ ]
+            }
+          },
+          "required" : [ ],
+          "additionalProperties" : false
+        },
+        "contentType" : "text/event-stream",
+        "acceptableContentTypes" : [ ],
+        "streaming" : true
+      },
+      "errors" : [ {
+        "code" : "RUN_NOT_FOUND",
+        "message" : "Pipeline run not found",
+        "category" : "NOT_FOUND"
+      }, {
+        "code" : "FORBIDDEN",
+        "message" : "Caller may not view this pipeline run",
+        "category" : "FORBIDDEN"
+      } ],
+      "auth" : {
+        "@type" : "envVar",
+        "envVarName" : "DEVOPS_CI_TOKEN"
+      },
+      "httpMethod" : "GET",
+      "callbacks" : [ ]
+    }, {
+      "name" : "cancelPipeline",
+      "description" : "Cancel a running pipeline; idempotent if already cancelled",
+      "params" : [ {
+        "@type" : "single",
+        "name" : "runId",
+        "required" : true,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "format" : "uuid",
+          "enumValues" : [ ]
+        },
+        "binding" : "PATH"
+      }, {
+        "@type" : "single",
+        "name" : "reason",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "maxLength" : 256,
+          "enumValues" : [ ]
+        },
+        "binding" : "QUERY"
+      } ],
+      "errors" : [ {
+        "code" : "RUN_NOT_FOUND",
+        "message" : "Pipeline run not found",
+        "httpStatus" : 404,
+        "exitCode" : 1
+      }, {
+        "code" : "CANCEL_CONFLICT",
+        "message" : "Run has already reached a terminal state",
+        "httpStatus" : 409,
+        "exitCode" : 2
+      }, {
+        "code" : "FORBIDDEN",
+        "message" : "Caller may not cancel this run",
+        "category" : "FORBIDDEN"
+      } ],
+      "httpMethod" : "DELETE",
+      "callbacks" : [ ]
+    }, {
+      "name" : "updatePipelineConfig",
+      "description" : "Apply a partial update to a pipeline configuration (mTLS clients only)",
+      "params" : [ {
+        "@type" : "single",
+        "name" : "configId",
+        "required" : true,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "string",
+          "format" : "uuid",
+          "enumValues" : [ ]
+        },
+        "binding" : "PATH"
+      }, {
+        "@type" : "positional",
+        "name" : "patchFile",
+        "description" : "JSON Merge Patch document (RFC 7396); use - for stdin",
+        "required" : true,
+        "allowNull" : false,
+        "index" : 0,
+        "type" : {
+          "@type" : "streamIn"
+        }
+      }, {
+        "@type" : "single",
+        "name" : "dryRun",
+        "description" : "Validate the patch without applying it",
+        "required" : false,
+        "allowNull" : false,
+        "type" : {
+          "@type" : "boolean"
+        },
+        "binding" : "QUERY"
+      } ],
+      "result" : {
+        "type" : {
+          "@type" : "object",
+          "properties" : {
+            "configId" : {
+              "@type" : "string",
+              "format" : "uuid",
+              "enumValues" : [ ]
+            },
+            "version" : {
+              "@type" : "integer",
+              "minValue" : 1,
+              "enumValues" : [ ]
+            },
+            "updatedAt" : {
+              "@type" : "string",
+              "format" : "date-time",
+              "enumValues" : [ ]
+            }
+          },
+          "required" : [ ],
+          "additionalProperties" : false
+        },
+        "contentType" : "application/json",
+        "acceptableContentTypes" : [ ],
+        "streaming" : false
+      },
+      "errors" : [ {
+        "code" : "CONFIG_NOT_FOUND",
+        "message" : "Configuration does not exist",
+        "category" : "NOT_FOUND"
+      }, {
+        "code" : "INVALID_PATCH",
+        "message" : "Patch document is malformed or fails schema validation",
+        "category" : "UNPROCESSABLE"
+      }, {
+        "code" : "VERSION_CONFLICT",
+        "message" : "Config was modified by another caller; retry with latest version",
+        "category" : "CONFLICT"
+      } ],
+      "auth" : {
+        "@type" : "mtls",
+        "trustStore" : "/etc/ssl/internal-ca.truststore.jks"
+      },
+      "httpMethod" : "PATCH",
+      "callbacks" : [ ]
+    } ],
+    "nested" : [ ]
+  } ],
+  "auth" : [ {
+    "@type" : "bearer",
+    "issuer" : "https://auth.devops.example.com",
+    "audience" : "devops-platform-api"
+  }, {
+    "@type" : "oauth",
+    "flows" : [ {
+      "@type" : "oauthFlow",
+      "type" : "AUTHORIZATION_CODE_PKCE",
+      "authorizationUrl" : "https://auth.devops.example.com/authorize",
+      "tokenUrl" : "https://auth.devops.example.com/token",
+      "scopes" : {
+        "read:pipelines" : "Read pipeline status and logs",
+        "write:pipelines" : "Trigger and cancel pipelines",
+        "read:artifacts" : "Download artifacts",
+        "write:artifacts" : "Upload artifacts"
+      },
+      "localRedirect" : {
+        "port" : 0,
+        "path" : "/oauth/callback",
+        "timeoutSeconds" : 120
+      }
+    }, {
+      "@type" : "oauthFlow",
+      "type" : "CLIENT_CREDENTIALS",
+      "tokenUrl" : "https://auth.devops.example.com/token",
+      "scopes" : {
+        "read:pipelines" : "Read pipeline status",
+        "write:artifacts" : "Upload artifacts"
+      }
+    }, {
+      "@type" : "oauthFlow",
+      "type" : "DEVICE_CODE",
+      "tokenUrl" : "https://auth.devops.example.com/token",
+      "scopes" : {
+        "read:pipelines" : "Read pipeline status and logs"
+      }
+    } ],
+    "requiredScopes" : [ "read:pipelines", "write:artifacts" ]
+  }, {
+    "@type" : "apiKey",
+    "headerName" : "X-API-Key",
+    "queryParamName" : "api_key"
+  } ],
+  "resources" : [ {
+    "name" : "pipeline-templates",
+    "description" : "Browseable library of reusable pipeline YAML templates",
+    "uriTemplate" : "templates://{org}/{project}/{templateName}",
+    "mimeType" : "application/x-yaml"
+  }, {
+    "name" : "artifact-manifest",
+    "description" : "Current artifact manifest for this deployment",
+    "uri" : "https://registry.devops.example.com/manifests/latest",
+    "mimeType" : "application/json"
+  } ],
+  "prompts" : [ {
+    "name" : "generate-pipeline-config",
+    "description" : "Generate a starter pipeline YAML for a project from a natural-language description",
+    "arguments" : [ {
+      "name" : "language",
+      "description" : "Primary programming language (e.g. Java, Python, Go)",
+      "required" : true
+    }, {
+      "name" : "framework",
+      "description" : "Build framework or tool (e.g. Maven, Gradle, Poetry)",
+      "required" : false
+    }, {
+      "name" : "deployTarget",
+      "description" : "Deployment target: kubernetes, lambda, vm, container",
+      "required" : false
+    } ]
+  }, {
+    "name" : "debug-build-failure",
+    "description" : "Analyse a build log and suggest root causes and fixes",
+    "arguments" : [ {
+      "name" : "buildLog",
+      "description" : "Full build log text or a URL to it",
+      "required" : true
+    }, {
+      "name" : "language",
+      "description" : "Language / toolchain used in the failing build",
+      "required" : false
+    } ]
+  } ]
+}

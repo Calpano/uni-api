@@ -9,6 +9,8 @@ Versions follow https://semver.org[Semantic Versioning].
 
 === Breaking changes
 
+link:doc/migrate-1.x-to-2.0.0.adoc[Migrating from 1.x] says what to change.
+
 * `ModelBuilder2` is now `ModelBuilder`.
 * `ParameterType` has a new subtype, `TypeRef`.
 An exhaustive `switch` over `ParameterType` needs a case for it.

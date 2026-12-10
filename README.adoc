@@ -91,6 +91,9 @@ so any local project can depend on it:
 The script checks for Java 21+ and Maven, runs `mvn install -DskipTests`, and
 prints the ready-to-paste dependency snippet for Maven and Gradle.
 
+Coming from 1.x? link:doc/migrate-1.x-to-2.0.0.adoc[Migrating from 1.x to 2.0.0] lists what to change;
+the link:CHANGELOG.adoc[changelog] lists everything that changed.
+
 == Build & test
 
 Requires Java 21 and Maven.
