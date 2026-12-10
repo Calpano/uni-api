@@ -142,3 +142,8 @@ Full type reference: `stringType`, `secretType`, `numberType`, `integerType`,
 `booleanType`, `arrayType`, `objectType`, `blobType`, `streamIn`, `streamOut`.
 
 Auth schemes: `bearerAuth`, `apiKey`, `oauth`, `envVarAuth`, `mtls`.
+
+== License
+
+Copyright 2026 IT-Beratung Dr. Max Völkel.
+Licensed under the link:LICENSE[Apache License, Version 2.0]; see also link:NOTICE[NOTICE].
