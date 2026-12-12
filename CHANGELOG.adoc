@@ -5,7 +5,7 @@ All notable changes to uni-api.
 Versions follow https://semver.org[Semantic Versioning].
 
 [[v2.1.0]]
-== 2.1.0 (unreleased)
+== 2.1.0 (2026-12-12)
 
 2.1.0 makes the declaration of an API a contract on every transport: arguments are validated before the executor runs, errors are declared once for the whole API, and the CLI gets text views and its own usage errors.
 It also closes cross-site access to local servers, fixes how text is encoded on the way in and out, and brings MCP up to the 2025-06-18 protocol.

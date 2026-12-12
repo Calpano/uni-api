@@ -183,7 +183,7 @@ uni-api is on Maven Central:
 <dependency>
     <groupId>com.calpano.uniapi</groupId>
     <artifactId>uniapi</artifactId>
-    <version>2.0.0</version>
+    <version>2.1.0</version>
 </dependency>
 ----
 
