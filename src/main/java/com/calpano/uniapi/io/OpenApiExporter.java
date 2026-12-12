@@ -1,5 +1,7 @@
 package com.calpano.uniapi.io;
 
+import com.calpano.uniapi.validation.Enums;
+
 import com.calpano.uniapi.model.HttpPaths;
 import com.calpano.uniapi.model.auth.*;
 import com.calpano.uniapi.model.core.*;
@@ -40,7 +42,8 @@ import java.util.*;
  *   <li>{@link SingleParam}/{@link Flag}/{@link ListParam} → query/path/header/cookie parameter or request body</li>
  *   <li>{@link PositionalParam} → path parameter</li>
  *   <li>{@link OperationResult} → {@code 200} response with content</li>
- *   <li>{@link OperationError} → response entry keyed by HTTP status</li>
+ *   <li>{@link OperationError}s, the operation's, the API's and the standard ones → responses keyed by
+ *       HTTP status, {@code $ref}s to {@code components/responses} where they can; see {@link ErrorResponses}</li>
  *   <li>{@link OperationGroup}s, nested ones included → tags; a nested group's tag names its parent
  *       in {@code x-uniapi-parent}</li>
  *   <li>{@link AuthScheme} subtypes → {@code components.securitySchemes} + global {@code security}</li>
@@ -86,6 +89,27 @@ public class OpenApiExporter {
     static final Set<String> STREAM_TYPES = Set.of("text/event-stream", "application/x-ndjson", "application/octet-stream");
     /** Tag extension naming the parent tag of a nested group's tag (OpenAPI 3.2 has {@code parent} for this). */
     public static final String PARENT_TAG_EXTENSION = "x-uniapi-parent";
+    /** On a success response: the result's {@link TextView}, as {@code {kind, path, columns}}. */
+    public static final String TEXT_VIEW_EXTENSION = "x-uniapi-text-view";
+    /**
+     * At the document root: how a server of the API checks arguments ({@link ApiDefinition#validation()}),
+     * {@code STRICT}, {@code LENIENT} or {@code OFF}; the live spec writes its executor's mode.
+     */
+    public static final String VALIDATION_EXTENSION = "x-uniapi-validation";
+    /**
+     * At the document root: the names of the API-wide parameters ({@link ApiDefinition#params()}), each in
+     * {@code components/parameters} under its name, which every operation that takes it refers to.
+     */
+    public static final String API_PARAMS_EXTENSION = "x-uniapi-params";
+    static final String PARAMETER_REF_PREFIX = "#/components/parameters/";
+
+    static java.util.Map<String, Object> textViewToMap(TextView v) {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("kind", v.kind().name().toLowerCase(java.util.Locale.ROOT));
+        if (v.path() != null && !v.path().isEmpty()) m.put("path", v.path());
+        if (!v.columns().isEmpty()) m.put("columns", v.columns());
+        return m;
+    }
 
     private static final class Converter {
         private final ApiDefinition api;
@@ -96,8 +120,9 @@ public class OpenApiExporter {
         private final Map<AuthScheme, String> schemeIds = new IdentityHashMap<>();
         private final Map<String, Integer>    usedIds   = new LinkedHashMap<>();
         private final Set<String>             usedTags  = new HashSet<>();
+        private final ErrorResponses          errors;
 
-        Converter(ApiDefinition api) { this.api = api; }
+        Converter(ApiDefinition api) { this.api = api; this.errors = new ErrorResponses(api); }
 
         OpenAPI convert() {
             openApi.info(new Info()
@@ -124,9 +149,19 @@ public class OpenApiExporter {
             // Named types → components/schemas, referenced by $ref
             api.types().forEach((name, type) -> components.addSchemas(name, typeToSchema(type)));
 
-            boolean hasSchemes = components.getSecuritySchemes() != null && !components.getSecuritySchemes().isEmpty();
-            boolean hasSchemas = components.getSchemas() != null && !components.getSchemas().isEmpty();
-            if (hasSchemes || hasSchemas) openApi.components(components);
+            // The error body, the API's and the standard errors → components; the API's codes listed
+            components.addSchemas(errors.schemaName(), toOas(errors.errorSchema(), Schema.class));
+            errors.componentResponses().forEach((code, r) -> components.addResponses(code, toOas(r, ApiResponse.class)));
+            openApi.addExtension(ErrorResponses.API_ERRORS_EXTENSION, errors.apiCodes());
+
+            // API-wide parameters → components/parameters, referred to by each operation that takes them
+            if (!api.params().isEmpty()) {
+                api.params().forEach(p -> components.addParameters(p.name(), toOasParam(p)));
+                openApi.addExtension(API_PARAMS_EXTENSION, api.params().stream().map(Parameter::name).toList());
+            }
+            if (api.validation() != null) openApi.addExtension(VALIDATION_EXTENSION, api.validation().name());
+
+            openApi.components(components);
             openApi.paths(paths);
             return openApi;
         }
@@ -183,9 +218,11 @@ public class OpenApiExporter {
             // Split params into body vs non-body
             List<io.swagger.v3.oas.models.parameters.Parameter> oasParams = new ArrayList<>();
             RequestBody requestBody = null;
-            for (Parameter p : op.params()) {
+            for (Parameter p : api.paramsOf(op)) {
                 if (isBodyBound(p)) {
                     requestBody = toRequestBody(p);
+                } else if (api.params().contains(p)) {
+                    oasParams.add(new io.swagger.v3.oas.models.parameters.Parameter().$ref(PARAMETER_REF_PREFIX + p.name()));
                 } else {
                     oasParams.add(toOasParam(p));
                 }
@@ -201,9 +238,7 @@ public class OpenApiExporter {
             } else {
                 responses.addApiResponse("204", new ApiResponse().description("No content"));
             }
-            op.errors().forEach(err ->
-                    responses.addApiResponse(String.valueOf(err.resolvedHttpStatus()),
-                            new ApiResponse().description(err.message())));
+            errors.operationResponses(op).forEach((status, r) -> responses.addApiResponse(status, toOas(r, ApiResponse.class)));
             oasOp.responses(responses);
 
             // Per-operation auth override
@@ -240,21 +275,48 @@ public class OpenApiExporter {
             return oasP;
         }
 
+        /** A parameter's schema, with its own default, which wins over its type's. */
         private Schema<?> paramSchema(Parameter p) {
+            Schema<?> schema = paramBareSchema(p);
+            if (p.defaultValue() != null) withDefault(schema, p.defaultValue());
+            return schema;
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private static void withDefault(Schema schema, Object value) {
+            schema.setDefault(value);
+        }
+
+        private Schema<?> paramBareSchema(Parameter p) {
             if (p instanceof SingleParam sp)    return typeToSchema(sp.type());
             if (p instanceof Flag)               return new BooleanSchema();
-            if (p instanceof ListParam lp)       return new ArraySchema().items(typeToSchema(lp.itemType()));
+            if (p instanceof ListParam lp)       return listSchema(lp);
             if (p instanceof PositionalParam pp) return typeToSchema(pp.type());
             return new StringSchema();
+        }
+
+        /** A list parameter: an array of its items, with its size, {@code acceptSingle} and {@code split}. */
+        private Schema<?> listSchema(ListParam lp) {
+            ArraySchema s = new ArraySchema().items(typeToSchema(lp.itemType()));
+            if (lp.minSize() > 0) s.minItems(lp.minSize());
+            if (lp.maxSize() != null) s.maxItems(lp.maxSize());
+            if (!lp.acceptSingle()) {
+                if (lp.split() != null) s.addExtension(JsonSchemas.SPLIT_EXTENSION, lp.split());
+                return s;
+            }
+            Schema<?> single = acceptingSingle(s, typeToSchema(lp.itemType()), lp.minSize());
+            if (lp.split() != null) single.addExtension(JsonSchemas.SPLIT_EXTENSION, lp.split());
+            return single;
         }
 
         private RequestBody toRequestBody(Parameter p) {
             Schema<?> schema = switch (p) {
                 case SingleParam   sp -> typeToSchema(sp.type());
-                case ListParam     lp -> new ArraySchema().items(typeToSchema(lp.itemType()));
+                case ListParam     lp -> listSchema(lp);
                 case Flag          ignored -> new BooleanSchema();
                 default                    -> new ObjectSchema();
             };
+            if (p.defaultValue() != null) withDefault(schema, p.defaultValue());
 
             String mediaTypeName = resolveBodyMediaType(p);
             return new RequestBody()
@@ -272,7 +334,14 @@ public class OpenApiExporter {
             for (ResultFormat f : result.formats())
                 content.addMediaType(f.mediaType(),
                         new MediaType().schema(typeToSchema(f.type() != null ? f.type() : result.type())));
-            return new ApiResponse().description("Success").content(content);
+            ApiResponse response = new ApiResponse().description("Success").content(content);
+            if (result.textView() != null) response.addExtension(TEXT_VIEW_EXTENSION, textViewToMap(result.textView()));
+            return response;
+        }
+
+        /** A JSON-shaped map, as {@link ErrorResponses} writes them, as a swagger model object. */
+        private static <T> T toOas(Map<String, Object> map, Class<T> type) {
+            return Json31.mapper().convertValue(map, type);
         }
 
         // ── Auth scheme registration ──────────────────────────────────────────
@@ -343,6 +412,18 @@ public class OpenApiExporter {
 
         // ── ParameterType → Schema ────────────────────────────────────────────
 
+        /** {@code anyOf: [array, item]}, as {@link JsonSchemas} writes an array that takes a single item too. */
+        private Schema<?> acceptingSingle(ArraySchema array, Schema<?> item, int minItems) {
+            if (minItems > 1) {
+                array.addExtension(JsonSchemas.ACCEPT_SINGLE_EXTENSION, true);
+                return array;
+            }
+            Schema<Object> s = new Schema<>();
+            s.anyOf(List.of(array, item));
+            s.addExtension(JsonSchemas.ACCEPT_SINGLE_EXTENSION, true);
+            return s;
+        }
+
         private Schema<?> typeToSchema(ParameterType type) {
             Schema<?> schema = bareTypeToSchema(type);
             // OpenAPI 3.1 allows a description next to a $ref
@@ -357,41 +438,74 @@ public class OpenApiExporter {
                 if (st.minLength()  != null) s.minLength(st.minLength());
                 if (st.maxLength()  != null) s.maxLength(st.maxLength());
                 if (st.pattern()    != null) s.pattern(st.pattern());
+                else if (st.notBlank())     s.pattern(JsonSchemas.NOT_BLANK_PATTERN);
+                if (st.notBlank()) s.addExtension(JsonSchemas.NOT_BLANK_EXTENSION, true);
+                if (st.patternDescription() != null)
+                    s.addExtension(JsonSchemas.PATTERN_DESCRIPTION_EXTENSION, st.patternDescription());
                 if (st.format()     != null) s.format(st.format());
-                if (!st.enumValues().isEmpty()) s.setEnum(st.enumValues());
+                if (Enums.acceptsMore(st)) {
+                    // the canonical values in an enum of their own, and what else the server accepts
+                    Schema<Object> canonical = new Schema<>();
+                    canonical.setEnum(new ArrayList<>(st.enumValues()));
+                    Schema<Object> others = new Schema<>();
+                    if (st.enumCaseInsensitive()) others.pattern(Enums.anyCasePattern(st));
+                    else others.setEnum(new ArrayList<>(Enums.otherSpellings(st)));
+                    s.anyOf(List.of(canonical, others));
+                } else if (!st.enumValues().isEmpty()) s.setEnum(st.enumValues());
+                if (st.enumCaseInsensitive()) s.addExtension(JsonSchemas.ENUM_CASE_INSENSITIVE_EXTENSION, true);
+                if (!st.enumSynonyms().isEmpty()) s.addExtension(JsonSchemas.ENUM_SYNONYMS_EXTENSION, st.enumSynonyms());
+                if (st.enumOptionalPrefix() != null)
+                    s.addExtension(JsonSchemas.ENUM_OPTIONAL_PREFIX_EXTENSION, st.enumOptionalPrefix());
+                if (!st.enumOptionalPrefixValues().isEmpty())
+                    s.addExtension(JsonSchemas.ENUM_OPTIONAL_PREFIX_VALUES_EXTENSION, new ArrayList<>(st.enumOptionalPrefixValues()));
+                if (st.defaultValue() != null) s.setDefault(st.defaultValue());
                 return s;
             }
             if (type instanceof IntegerType it) {
                 IntegerSchema s = new IntegerSchema().format("int64");
                 Long imin = it.minValue(), imax = it.maxValue();
-                if (imin != null) s.minimum(BigDecimal.valueOf(imin));
-                if (imax != null) s.maximum(BigDecimal.valueOf(imax));
+                if (imin != null && it.minExclusive()) s.exclusiveMinimumValue(BigDecimal.valueOf(imin));
+                else if (imin != null) s.minimum(BigDecimal.valueOf(imin));
+                if (imax != null && it.maxExclusive()) s.exclusiveMaximumValue(BigDecimal.valueOf(imax));
+                else if (imax != null) s.maximum(BigDecimal.valueOf(imax));
+                if (!it.enumValues().isEmpty()) s.setEnum(it.enumValues().stream().map(n -> (Number) n).toList());
+                if (it.defaultValue() != null) s.setDefault(it.defaultValue());
                 return s;
             }
             if (type instanceof NumberType nt) {
                 NumberSchema s = new NumberSchema();
                 Double nmin = nt.minValue(), nmax = nt.maxValue();
-                if (nmin != null) s.minimum(BigDecimal.valueOf(nmin));
-                if (nmax != null) s.maximum(BigDecimal.valueOf(nmax));
+                if (nmin != null && nt.minExclusive()) s.exclusiveMinimumValue(BigDecimal.valueOf(nmin));
+                else if (nmin != null) s.minimum(BigDecimal.valueOf(nmin));
+                if (nmax != null && nt.maxExclusive()) s.exclusiveMaximumValue(BigDecimal.valueOf(nmax));
+                else if (nmax != null) s.maximum(BigDecimal.valueOf(nmax));
+                if (!nt.enumValues().isEmpty()) s.setEnum(nt.enumValues().stream().map(BigDecimal::valueOf).toList());
+                if (nt.defaultValue() != null) s.setDefault(BigDecimal.valueOf(nt.defaultValue()));
                 return s;
             }
-            if (type instanceof BooleanType)  return new BooleanSchema();
+            if (type instanceof BooleanType bt) {
+                BooleanSchema s = new BooleanSchema();
+                if (bt.defaultValue() != null) s.setDefault(bt.defaultValue());
+                return s;
+            }
             if (type instanceof ArrayType at) {
                 ArraySchema s = new ArraySchema().items(typeToSchema(at.items()));
                 if (at.minItems() > 0)      s.minItems(at.minItems());
                 if (at.maxItems() != null)  s.maxItems(at.maxItems());
+                if (at.acceptSingle()) return acceptingSingle(s, typeToSchema(at.items()), at.minItems());
                 return s;
             }
             if (type instanceof ObjectType ot) {
                 ObjectSchema s = new ObjectSchema();
                 ot.properties().forEach((k, v) -> s.addProperty(k, typeToSchema(v)));
                 if (!ot.required().isEmpty()) s.required(ot.required());
-                if (ot.additionalProperties()) s.additionalProperties(true);
+                if (ot.additionalProperties() != null) s.additionalProperties(ot.additionalProperties());
                 return s;
             }
             if (type instanceof BlobType || type instanceof StreamInType || type instanceof StreamOutType)
                 return new BinarySchema();
             if (type instanceof SecretType) return new PasswordSchema();
+            if (type instanceof AnyType) return new Schema<>();   // {}: any JSON value
             return new StringSchema();
         }
 

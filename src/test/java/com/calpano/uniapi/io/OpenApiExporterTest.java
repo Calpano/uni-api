@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.HashSet;
 import com.calpano.uniapi.model.AuthBuilder;
 import com.calpano.uniapi.model.ModelBuilder;
+import com.calpano.uniapi.model.StandardErrors;
 import com.calpano.uniapi.model.ParamBuilder;
 import com.calpano.uniapi.model.auth.OAuthFlowType;
 import com.calpano.uniapi.model.core.*;
@@ -118,7 +119,13 @@ class OpenApiExporterTest {
         OpenAPI out = OpenApiExporter.toOpenApi(petstore);
         var listPetsOp = out.getPaths().get("/listPets").getGet();
         assertThat(listPetsOp.getResponses()).containsKey("500");
-        assertThat(listPetsOp.getResponses().get("500").getDescription()).isEqualTo("Unexpected error");
+        // the operation's HTTP_500 shares its status with the standard INTERNAL_ERROR and RESULT_FORMAT: a
+        // merged component response, referred to (decided 2026-12-11; was inline)
+        assertThat(listPetsOp.getResponses().get("500").get$ref())
+                .isEqualTo("#/components/responses/HTTP_500_or_INTERNAL_ERROR_or_RESULT_FORMAT");
+        assertThat(out.getComponents().getResponses().get("HTTP_500_or_INTERNAL_ERROR_or_RESULT_FORMAT").getDescription()).isEqualTo(
+                "HTTP_500: Unexpected error\nINTERNAL_ERROR: " + StandardErrors.INTERNAL_ERROR.message()
+                        + "\nRESULT_FORMAT: " + StandardErrors.RESULT_FORMAT.message());
     }
 
     @Test
@@ -227,5 +234,56 @@ class OpenApiExporterTest {
         // the clashing top-level group comes back under its qualified tag name
         assertThat(back.groups().get(1).name()).isEqualTo("docker-2");
         assertThat(back.groups().get(1).operations().get(0).name()).isEqualTo("dockerInfo");
+    }
+
+    // ── API-wide errors ───────────────────────────────────────────────────────
+
+    static final ApiDefinition WITH_API_ERRORS = ModelBuilder.api("adir", "2.1.0")
+            .error(ModelBuilder.error("IO_ERROR", "I/O failed").httpStatus(500).exitCode(3).build())
+            .error(ModelBuilder.error("FORBIDDEN", "Not allowed").httpStatus(403).build())
+            .operation(ModelBuilder.operation("ls").param(ParamBuilder.single("dir", ParamBuilder.stringType().build()).build()).build())
+            .build();
+
+    @Test
+    void errorsAreSharedAsComponentResponses() {
+        OpenAPI out = OpenApiExporter.toOpenApi(WITH_API_ERRORS);
+        assertThat(out.getComponents().getSchemas()).containsKey("Error");
+        assertThat(out.getComponents().getResponses().keySet())
+                .containsExactly("IO_ERROR", "FORBIDDEN", "BAD_ARGUMENT", "NOT_ACCEPTABLE", "INTERNAL_ERROR", "RESULT_FORMAT",
+                        "IO_ERROR_or_INTERNAL_ERROR")
+                .inOrder();
+        assertThat(out.getExtensions().get("x-uniapi-errors")).isEqualTo(java.util.List.of("IO_ERROR", "FORBIDDEN"));
+        var ls = out.getPaths().get("/ls").getPost();
+        assertThat(ls.getResponses().get("403").get$ref()).isEqualTo("#/components/responses/FORBIDDEN");
+        assertThat(ls.getResponses().get("400").get$ref()).isEqualTo("#/components/responses/BAD_ARGUMENT");
+        // IO_ERROR and INTERNAL_ERROR share 500: one merged component response with both codes, referred to
+        assertThat(ls.getResponses().get("500").get$ref()).isEqualTo("#/components/responses/IO_ERROR_or_INTERNAL_ERROR");
+        var merged = out.getComponents().getResponses().get("IO_ERROR_or_INTERNAL_ERROR");
+        assertThat(merged.getDescription()).contains("IO_ERROR: I/O failed");
+        assertThat(merged.getDescription()).contains("INTERNAL_ERROR: ");
+        io.swagger.v3.oas.models.media.Schema<?> code = (io.swagger.v3.oas.models.media.Schema<?>)
+                merged.getContent().get("application/json").getSchema().getProperties().get("code");
+        assertThat((java.util.List<Object>) (java.util.List<?>) code.getEnum())
+                .containsExactly("IO_ERROR", "INTERNAL_ERROR").inOrder();
+        // nothing the server never answers per operation
+        assertThat(ls.getResponses().keySet()).containsNoneOf("404", "406", "502", "503");
+    }
+
+    @Test
+    void exportWithApiErrorsIsValidOpenApi() {
+        assertThat(OpenApiOracle.validateYaml(OpenApiExporter.toYaml(WITH_API_ERRORS)).errors()).isEmpty();
+    }
+
+    @Test
+    void theLiveSpecWritesTheSameErrorResponses() {
+        @SuppressWarnings("unchecked")
+        Map<String, Object> spec = new com.calpano.uniapi.adapter.rest.OpenApiSpecGenerator().generate(WITH_API_ERRORS, "http://localhost");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> components = (Map<String, Object>) spec.get("components");
+        assertThat(((Map<String, Object>) components.get("responses")).keySet())
+                .containsExactly("IO_ERROR", "FORBIDDEN", "BAD_ARGUMENT", "NOT_ACCEPTABLE", "INTERNAL_ERROR", "RESULT_FORMAT",
+                        "IO_ERROR_or_INTERNAL_ERROR")
+                .inOrder();
+        assertThat(spec.get("x-uniapi-errors")).isEqualTo(java.util.List.of("IO_ERROR", "FORBIDDEN"));
     }
 }

@@ -1,5 +1,6 @@
 package com.calpano.uniapi.adapter.mcp;
 
+import com.calpano.uniapi.executor.ApiErrorsExecutor;
 import com.calpano.uniapi.executor.HelloWorldExecutor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -107,5 +108,40 @@ class McpStdioServerTest {
                 "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"greet\",\"arguments\":{}},\"id\":4}");
         assertThat(response).isNotNull();
         assertThat(response).contains("Hello, World!");
+    }
+
+    // ── Errors ────────────────────────────────────────────────────────────────
+
+    private static String call(String tool, String arguments) {
+        return new McpHandler(new ApiErrorsExecutor()).handle("{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\""
+                + tool + "\",\"arguments\":" + arguments + "},\"id\":9}");
+    }
+
+    @Test
+    void anExecutorThatThrowsIsAToolErrorWithItsCode() {
+        String response = call("crash", "{}");
+        assertThat(response).contains("\"isError\":true");
+        assertThat(response).contains("Error [INTERNAL_ERROR]: crash failed: boom");
+        assertThat(response).doesNotContain("-32700");
+        assertThat(response).doesNotContain("\"error\"");
+    }
+
+    @Test
+    void anUnknownToolIsAToolErrorWithItsCode() {
+        String response = call("ghost", "{}");
+        assertThat(response).contains("\"isError\":true");
+        assertThat(response).contains("Error [UNKNOWN_OPERATION]: Unknown operation \\\"ghost\\\"");
+    }
+
+    @Test
+    void aReturnedErrorIsReportedWithItsCode() {
+        String response = call("missing", "{\"name\":\"x\"}");
+        assertThat(response).contains("\"isError\":true");
+        assertThat(response).contains("Error [NOT_FOUND]: No thing x");
+    }
+
+    @Test
+    void malformedJsonIsStillAParseError() {
+        assertThat(new McpHandler(new ApiErrorsExecutor()).handle("{nope")).contains("-32700");
     }
 }

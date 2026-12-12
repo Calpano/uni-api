@@ -49,6 +49,100 @@ new UniApiCliRunner(new MyExecutor(),
 new McpStreamableServer(new MyExecutor()).start(8081);
 ----
 
+`start(port)` binds the loopback interface, `127.0.0.1`, so that only this machine reaches the server; this holds for
+`UniApiRestServer`, `McpStreamableServer` and `McpSseServer` (before 2.1.0 it bound every interface).
+A server meant for the network says so, `start(Hosts.ALL_INTERFACES, port)` (`"0.0.0.0"`) or `start(host, port)`, and
+the log warns that it is reachable from other machines.
+
+REST and MCP can share one port: `new UniApiRestServer(new MyExecutor()).mcp("/mcp").start(8080)` serves MCP's
+Streamable HTTP transport at `/mcp` beside the REST routes, with sessions, `DELETE` and the `MCP-Protocol-Version`
+header, as `McpStreamableServer` does on its own.
+On a Javalin of your own, `mcpServer.routes(config, "/mcp")` mounts the same.
+
+[[cross-site]]
+=== Web pages cannot call your server
+
+A server on `127.0.0.1` is out of reach of other machines, not of the web pages in your own browser.
+So the REST server (all its routes, yours included), MCP over HTTP and SSE refuse, before anything runs:
+
+.Refused by default
+* a request from a page of another site: `Origin` neither a loopback origin (`http://localhost:*`, `http://127.0.0.1:*`, `http://[::1]:*`, any port, so a Vite dev server opened on localhost and its proxy work), nor the server's own by a name it trusts, nor allowed: `403 FORBIDDEN_ORIGIN`;
+* a request by a DNS name with a dot that the server was not told of (`Host: evil.example`), as after DNS rebinding, and, over the loopback, by any name but a loopback name: `403 FORBIDDEN_HOST`; IP addresses, the loopback names, this machine's own names (`MaxxBook.local`, its host name), `host.docker.internal` and its kind, and, from the network, names without a dot (a container's service name) pass;
+* a body on `POST /api/operations/{name}` or MCP that is not `Content-Type: application/json`: `415 UNSUPPORTED_MEDIA_TYPE`.
+
+Clients without a browser send no `Origin` and are not affected, but they must send JSON as JSON: `curl --json '{"name":"Alice"}' http://localhost:8080/api/operations/greet`, or `-H 'Content-Type: application/json'` (plain `curl -d` sends a form type).
+A deployment names what it needs:
+
+[source,java]
+----
+new UniApiRestServer(executor)
+        .allowedOrigins("https://app.example.com")   // a web UI on another origin
+        .alsoAllowedHosts("api.example.com")         // the name a reverse proxy on this machine passes on
+        .start(Hosts.ALL_INTERFACES, 8080);
+----
+
+Without configuration a server answers its loopback names, this machine's own names (a phone or laptop on the LAN at `http://MaxxBook.local:8080`), IP addresses (`http://192.168.1.20:8080`) and, from the network, names without a dot (a container's service name, `http://api:8080`); another DNS name with a dot, as a reverse proxy with a real domain passes on, needs `alsoAllowedHosts(..)`; the `403` says `the application can allow it`, and the log names the method.
+
+.Adding names, or restricting to them
+[cols="1,3"]
+|===
+|`alsoAllowedHosts(..)` |*Adds* names (`"api.example.com"`, `"mybox.fritz.box"`, `"svc.ns"`, also `name:port`); everything answered without it still is. What the log advises for every `403 FORBIDDEN_HOST`; use this one unless you want to refuse.
+|`allowedHosts(..)` |*Only* these names (and the loopback names and this machine's own): IP addresses and names without a dot are refused then too, so the phone that used the address no longer gets in. `allowedHosts("localhost")` keeps a server on `0.0.0.0` to loopback names.
+|`allowedLoopbackHosts(..)` |Names that are this machine as much as `localhost` (`"host.orb.internal"`): also a page of that name on any port is trusted, as `http://localhost:5173` is.
+|===
+
+`"*"` in `allowedHosts(..)` or `alsoAllowedHosts(..)` turns the check off, but a page of a name the server does not trust is still not its own origin.
+The machine's names come from `InetAddress.getLocalHost()`, `HOSTNAME`, `/etc/hostname` and, on macOS, `scutil --get LocalHostName`, each with and without `.local`; they are looked up once, in the background, and are never listed in a message (a rebound page reads it). `server.guard().machineNames(List::of)` turns them off, or names them.
+
+The advice at the end of a `403` names Java methods; an application whose users cannot call them says what they can do instead: `server.guard().hostHint("start it with --allow-host {host}")`, and `originHint("start it with --allow-origin {origin}")` for `FORBIDDEN_ORIGIN`; `{host}`, `{port}` and `{origin}` are filled from the request.
+
+.Containers
+* Host → container: a server in a container binds `0.0.0.0` (`start(Hosts.ALL_INTERFACES, port)`) and is published on the host's loopback, `docker run -p 127.0.0.1:8183:8183 …`; `http://localhost:8183` works, and a page whose DNS name was rebound to 127.0.0.1 is refused, though its requests reach the container on `eth0`, not over a loopback. Other containers reach it by service name. Its all-interfaces warning can be quieted with `ENV UNIAPI_BIND_WARNING=off` (or `-Duniapi.bindWarning=off`, `Hosts.quiet(true)`): it is then logged at `INFO`.
+* Container → host: `host.docker.internal`, `gateway.docker.internal`, `host.containers.internal` (Podman) and `host.lima.internal` are loopback names, so `wget http://host.docker.internal:8080/…` from a container works; on Docker Desktop even with the server on `127.0.0.1`, on Linux (`--add-host=host.docker.internal:host-gateway`) the server must bind `0.0.0.0` or the bridge's address. Another name of this machine is added with `allowedLoopbackHosts("host.orb.internal")`, which, unlike `allowedHosts(..)`, holds no other request to a list.
+
+.Dev servers
+A Vite dev server's proxy works when the page is opened on `http://localhost:5173`: that is a loopback origin.
+For testing from a phone or another machine on the LAN the page's origin is the machine's address, `http://192.168.1.20:5173`; where the dev server runs on the same machine as the API server, that is one of this machine's own addresses and passes as `localhost` does, and so does a page opened by this machine's own name (`http://maxxbook.local:5173`). A dev server on another machine is named with `allowedOrigins("http://192.168.1.30:5173")`. `guard().machineNames(List::of)` and `machineAddresses(List::of)` turn the machine's names and addresses off.
+`McpStreamableServer` and `McpSseServer` have the same methods.
+See link:doc/features/api-wide-errors.adoc#decisions[API-wide errors].
+
+[[logging]]
+=== Logging
+
+uni-api logs through SLF4J and brings no provider: add one, such as `org.slf4j:slf4j-simple` or logback.
+Have it write to standard error: for an MCP server on stdio standard output carries the protocol, and for a CLI it carries the results. slf4j-simple does so by default (at `INFO`).
+`StdStreams.protect()` keeps stray output off standard output, but only for MCP over stdio and the CLI.
+Logback without a `logback.xml` logs everything from `DEBUG` up to standard output, so that `serve` floods it with Javalin's and Jetty's lines; give it one, in `src/main/resources/logback.xml`:
+
+[source,xml]
+----
+<configuration>
+  <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+    <target>System.err</target>
+    <encoder><pattern>%d{HH:mm:ss.SSS} %-5level %logger{36} - %msg%n</pattern></encoder>
+  </appender>
+  <root level="INFO"><appender-ref ref="STDERR"/></root>
+</configuration>
+----
+
+An application that is also used as a library (another project depends on its jar) declares its provider `<optional>true</optional>`, so that it runs with it but does not choose one for the applications that use it, which is why uni-api itself brings none.
+Such an application keeps its configuration out of the jar's `logback.xml` as well: the application that uses it brings its own, and two `logback.xml` on the classpath make logback warn (`Resource [logback.xml] occurs multiple times on the classpath`) and pick either.
+Give it a name of its own, `src/main/resources/myapp-logback.xml`, and point logback to it in `main`, before the first logger is created and only where nobody chose another:
+
+[source,java]
+----
+public final class Main {
+    static {   // before any Logger field of this class is initialised
+        if (System.getProperty("logback.configurationFile") == null)
+            System.setProperty("logback.configurationFile", "myapp-logback.xml");
+    }
+    public static void main(String[] args) { … }
+}
+----
+
+Tests keep theirs in `src/test/resources/logback-test.xml`, which no jar contains.
+Without a provider SLF4J prints one notice and drops log lines; the warning that a server listens on all interfaces then goes to standard error itself.
+
 == Kitchen Sink demo
 
 `KitchenSinkExecutor` exercises every ModelBuilder feature — all argument types,
@@ -125,6 +219,8 @@ mvn package
 public interface IExecutor {
     ApiDefinition definition();
     ExecutionOutcome execute(Operation operation, Map<String, Object> args);
+    default Validation validation() { return Validation.STRICT; }   // how adapters check arguments
+    default List<OperationError> clientErrors() { return List.of(); } // errors only this client raises
 }
 
 sealed interface ExecutionOutcome permits ExecutionOutcome.Success, ExecutionOutcome.Failure {
@@ -165,7 +261,50 @@ api("name", "1.0")
 ----
 
 Full type reference (`ParamBuilder`): `stringType`, `secretType`, `numberType`, `integerType`,
-`booleanType`, `arrayType`, `objectType`, `blobType`, `streamIn`, `streamOut`.
+`booleanType`, `arrayType`, `objectType`, `anyType` (any JSON value), `blobType`, `streamIn`, `streamOut`.
+
+[source,java]
+----
+stringType().enumValues("basic", "pro").caseInsensitive().synonym("professional", "pro").build()
+                                     // the executor gets "pro" for "PRO" and "Professional"
+stringType().pattern("^[a-z]{3}$", "three lower-case letters").build()
+                                     // "code: must be three lower-case letters, got \"ABC\""
+stringType().notBlank().build()      // "" and "  " are rejected: "name: must not be blank"
+list("status", statusType).split(",").build()
+                                     // --status open,done and ?status=open,done, as well as repeating it
+list("ids", integerType().build()).acceptSingle().build()
+                                     // MCP and a JSON body may send 5 for [5]; the schema says anyOf [array, item]
+booleanType().description("Only show what would change").build()
+                                     // as a single parameter on the CLI: --dry, --dry=false
+flag("dryRun").build()               // on the CLI --dryRun, --dryRun=false as well
+stringType().enumValues("@red", "@blue", "none").optionalPrefix("@").build()
+                                     // "red" is accepted for "@red": a rule instead of a synonym per value;
+                                     // the @ is only left out, never added ("@none" is rejected)
+integerType().exclusiveMinValue(0).defaultValue(3).build()
+                                     // "must be more than 0, got 0"; 3 where the caller gives nothing
+single("layout", layoutType).defaultValue("grid").build()
+                                     // help says "Default: grid.", schemas "default"; the executor gets it
+operation("view").params(VIEW_PARAMS) // a List<Parameter> several operations share
+----
+
+A `pattern` on a free-text option also lets the CLI give more hints: a stray word gets a `did you mean …?` only
+where no option left off the command line could take it, and an optional text option without a pattern takes
+any word (see link:doc/features/cli-customisation.adoc#hints[CLI customisation]).
+
+`anyType()` takes any JSON value. On JSON transports the executor gets it as JSON (`Map`, `List`, a number,
+a string); from the CLI it gets the text as typed, so `--value 42` and `--value '"42"'` both arrive as text,
+and only a `RemoteRestExecutor` turns the first into the number 42 and the second into the string "42".
+
+API-wide parameters: a parameter every operation takes, such as a call id, declared once.
+An operation's own parameter of the same name wins; `withoutParam` leaves it out.
+
+[source,java]
+----
+api("xweb", "1.0")
+    .param(single("call", stringType().build()).description("The caller's id").build())
+    .operation(operation("health").withoutParam("call").build())
+    ...
+----
 
 Auth schemes (`AuthBuilder`): `bearerAuth`, `apiKey`, `oauthAuth` + `oauthFlow`, `envVarAuth`, `mtls`.
 
@@ -189,6 +328,48 @@ Adapters that need the structure behind a reference call `ApiDefinition.resolve(
 Any type can carry a description, also a reference; MCP and the CLI show it when the parameter
 has none of its own.
 
+API-wide errors: declare an error once on the API, and every operation can raise it.
+An operation's own error of the same code wins.
+uni-api's own codes (`BAD_ARGUMENT`, `INTERNAL_ERROR`, …) are constants in `StandardErrors`; declare one only to change its exit code or message.
+
+[source,java]
+----
+api("adir", "2.1.0")
+    .error(error("NOT_FOUND", "No such directory").httpStatus(404).exitCode(2).build())
+    .error(error(StandardErrors.INTERNAL_ERROR, "Internal error").exitCode(3).build())
+    .operation(operation("issue").error(error("NOT_FOUND", "No such issue").build()).build())
+    .build();
+----
+
+An executor may return `error("NOT_FOUND", "No directory /x").build()`: every adapter fills the status and exit code from the declaration (`ApiDefinition.resolveError`).
+A standard code resolves to its standard status and exit code even unresolved: `StandardErrors.badArgument("…")` is 400 and 2.
+`operation(..).withoutError(code)` leaves an API error out where it cannot happen; `withoutErrors(a, b)` several, `withoutApiErrors()` all.
+
+Errors a client adds that the server knows nothing of, such as `NOT_RUNNING` for a server that is down, belong to the executor, not to the API: override `IExecutor.clientErrors()` (and `replacedErrors()` for the standard codes it no longer raises, such as `UNREACHABLE`).
+The CLI lists and resolves them; OpenAPI and the server never see them.
+
+[source,java]
+----
+class Control extends RemoteRestExecutor {
+    @Override public List<OperationError> clientErrors() {
+        return List.of(error("NOT_RUNNING", "The server is not running").exitCode(5).build());
+    }
+    @Override public List<String> replacedErrors() { return List.of("UNREACHABLE"); }
+    // execute(..): turn an UNREACHABLE failure into error("NOT_RUNNING", "Start it with …")
+}
+----
+CLI help lists the exit codes each command can produce; OpenAPI shares the errors as `components/responses`.
+
+`BAD_ARGUMENT` or your own `BAD_REQUEST`? `BAD_ARGUMENT` for arguments that are wrong, also in ways
+the declaration cannot say: return `ExecutionOutcome.badArgument("to", "must be after from")`, answered
+as validation answers (400, exit 2, `details` on REST). About several parameters:
+`badArgument(List.of("other", "rev", "model"), "Compare with one of {parameters}")`, which the CLI prints
+as `Compare with one of --other, --rev or --model` and REST and MCP as `… other, rev or model`;
+`{parameters:and}` joins them with "and", and `{cardLevels} must not be more than {levels}` names each in its place.
+Your own codes (`CONFLICT`, `READ_ONLY`, …) for
+a correct request the state of the system refuses.
+See link:doc/features/api-wide-errors.adoc[API-wide errors].
+
 Result formats: an operation lists the formats its result comes in, the default first.
 uni-api renders JSON, YAML, NDJSON, CSV, TSV and a text view from the value the operation returns;
 other formats, such as a PDF or a PNG, the operation writes itself.
@@ -203,7 +384,43 @@ operation("orders")
 
 REST negotiates them with `Accept` (406 when none fits); the CLI offers `--format json|csv|pdf|text`
 and `--json`, and without them shows a table on a terminal and tab-separated lines in a pipe, as
-`gh` does; MCP tools get a `format` argument. See link:doc/features/content-negotiation.adoc[content negotiation].
+`gh` does; `text` only where uni-api renders the result from its value, not for a result the operation writes
+itself in each format (a Markdown report). An MCP tool gets a `format` argument only where its result has two
+formats or more; a tool whose result is JSON only has none, takes `"format": "json"` without a word, and reports any
+other `format` as an unknown argument. A command with a parameter
+named `format` or `json` keeps that name for the parameter and offers `--output-format` and `--output-json`
+(MCP: `output_format`) instead. A format that is none of these is a `BAD_ARGUMENT` violation, reported
+with the other arguments' violations.
+See link:doc/features/content-negotiation.adoc[content negotiation].
+
+Arguments are checked before the executor runs: REST, the CLI and MCP reject a call that breaks the
+declaration (a missing required parameter, `0` for `minValue(1)`, an unknown argument, …) with one
+`BAD_ARGUMENT` error that lists every violation, 400 and exit 2. An executor for an imported spec returns
+`Validation.LENIENT` from `validation()`, one that checks for itself `OFF`; `RemoteRestExecutor` checks
+as the server does (`x-uniapi-validation`), so a call is rejected the same on every transport.
+The MCP `inputSchema` and `/openapi.json` carry the same constraints.
+`null` for an optional parameter means "not given"; on JSON transports (REST body, MCP) the executor gets
+JSON values (`List`, `Map`, numbers), on the CLI text.
+See link:doc/features/argument-validation.adoc[argument validation].
+
+To test an executor, or to call one from Java, with the verdict an adapter would give, wrap it:
+
+[source,java]
+----
+IExecutor shop = Executors.validated(new ShopExecutor());
+ExecutionOutcome outcome = shop.execute(grant, Map.of("user", "ann", "quantity", 0));
+// Failure(ArgumentErrors "quantity: must be at least 1, got 0"), exit code 2 or what the API declares
+----
+
+`Executors.validated` runs `Arguments.prepare`, `ArgumentValidator.check`, the executor and `resolveError`, as REST, the CLI and MCP do; an exception becomes `INTERNAL_ERROR`.
+Arguments count as JSON; a `TextArguments` map counts as CLI text (`"5"` for an integer).
+A plain `execute` call skips defaults and validation: in tests, call through `Executors.validated`.
+An executor that must tell a default from a given value asks `Arguments.given(args)`.
+See link:doc/features/argument-validation.adoc#direct-calls[calling an executor directly].
+
+What a person sees can be declared per result, `textView(TextView.table("sessions", "pid", "name"))`,
+or left to a value that implements `TextPresentable`; JSON and the other formats stay as they are.
+See link:doc/features/cli-customisation.adoc[CLI customisation].
 
 OpenAPI export and the live spec at `/openapi.json` are OpenAPI 3.1.1. Import reads Swagger 2.0
 and OpenAPI 3.0, 3.1 and 3.2.

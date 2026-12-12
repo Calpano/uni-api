@@ -123,9 +123,10 @@ class UniApiCliRunnerTest {
         assertThat(say(document)).isEqualTo(document);
     }
 
+    /** Nothing is nothing: an empty result is no line at all, so that {@code cmd | wc -l} counts 0 (round 9). */
     @Test
-    void result_thatIsEmpty_stillEndsTheLine() {
-        assertThat(say("")).isEqualTo(System.lineSeparator());
+    void result_thatIsEmpty_printsNothing() {
+        assertThat(say("")).isEmpty();
     }
 
     // ── ListParam binding ─────────────────────────────────────────────────────
@@ -174,14 +175,22 @@ class UniApiCliRunnerTest {
         assertThat(collect("collect", "--tag", "a", "--tag", "b").tag()).isEqualTo(List.of("a", "b"));
     }
 
+    /**
+     * One value per occurrence (round-7 feedback, was {@code 1..*}): the word after the value is the next argument,
+     * here one the command does not take, so that a stray or mistyped word is reported as itself.
+     */
     @Test
-    void listParam_spaceSeparatedValues_accumulate() {
-        assertThat(collect("collect", "--tag", "a", "b").tag()).isEqualTo(List.of("a", "b"));
+    void listParam_spaceSeparatedValues_areSurplusArguments() {
+        CapturingExecutor executor = new CapturingExecutor();
+        StringWriter out = new StringWriter(), err = new StringWriter();
+        int exitCode = new UniApiCliRunner(executor, new PrintWriter(out), new PrintWriter(err)).run("collect", "--tag", "a", "b");
+        assertThat(exitCode).isEqualTo(2);
+        assertThat(err.toString()).contains("\"b\": is not expected");
     }
 
     @Test
     void listParam_mixedSpellings_accumulate() {
-        assertThat(collect("collect", "--tag", "a", "b", "--tag", "c").tag())
+        assertThat(collect("collect", "--tag=a", "-t", "b", "--tag", "c").tag())
                 .isEqualTo(List.of("a", "b", "c"));
     }
 
@@ -206,7 +215,7 @@ class UniApiCliRunnerTest {
      */
     @Test
     void listParam_isDeliveredAsAList() {
-        assertThat(collect("collect", "--tag", "a", "b").tag()).isInstanceOf(List.class);
+        assertThat(collect("collect", "--tag", "a", "--tag", "b").tag()).isInstanceOf(List.class);
     }
 
     /**
@@ -222,5 +231,69 @@ class UniApiCliRunnerTest {
         int exitCode = kitchenRunner.run("text", "format", "-m", "hello", "-p", "a", "-p", "b");
         assertThat(exitCode).isEqualTo(0);
         assertThat(kitchenOut.toString()).contains("a b hello");
+    }
+
+    // ── Errors ────────────────────────────────────────────────────────────────
+
+    private int runErrors(String... args) {
+        return new UniApiCliRunner(new com.calpano.uniapi.executor.ApiErrorsExecutor(),
+                new PrintWriter(out), new PrintWriter(err)).run(args);
+    }
+
+    @Test
+    void anExecutorThatThrowsExitsWithTheOverriddenInternalErrorExitCode() {
+        int exitCode = runErrors("crash");
+        assertThat(exitCode).isEqualTo(3);
+        assertThat(err.toString()).contains("Error [INTERNAL_ERROR]: crash failed: boom");
+        assertThat(err.toString()).doesNotContain("at com.calpano");
+    }
+
+    @Test
+    void anExecutorThatThrowsExitsWithOneByDefault() {
+        IExecutor throwing = new IExecutor() {
+            @Override public ApiDefinition definition() { return new HelloWorldExecutor().definition(); }
+            @Override public ExecutionOutcome execute(Operation op, Map<String, Object> args) {
+                throw new IllegalStateException("boom");
+            }
+        };
+        int exitCode = new UniApiCliRunner(throwing, new PrintWriter(out), new PrintWriter(err)).run("greet");
+        assertThat(exitCode).isEqualTo(1);
+        assertThat(err.toString()).contains("Error [INTERNAL_ERROR]");
+    }
+
+    @Test
+    void aReturnedErrorTakesTheExitCodeOfItsDeclaration() {
+        assertThat(runErrors("missing", "--name", "x")).isEqualTo(4);
+        assertThat(err.toString()).contains("Error [NOT_FOUND]: No thing x");
+    }
+
+    @Test
+    void anUndeclaredErrorIsAnsweredFromItsOwnFields() {
+        assertThat(runErrors("odd")).isEqualTo(9);
+        assertThat(err.toString()).contains("Error [ODD]: odd");
+    }
+
+    @Test
+    void helpListsExitCodes() {
+        assertThat(runErrors("missing", "--help")).isEqualTo(0);
+        String help = out.toString();
+        assertThat(help).contains("Exit codes:");
+        // only what this command can end with (decided 2026-12-11): no result, so no RESULT_FORMAT; a local
+        // executor, so no UNREACHABLE or BAD_RESPONSE; UNKNOWN_OPERATION belongs to the root, NOT_ACCEPTABLE to REST
+        assertThat(help).doesNotContainMatch("(?m)^\\s*1\\s+");
+        assertThat(help).containsMatch("(?m)^\\s*2\\s+BAD_ARGUMENT$");
+        assertThat(help).containsMatch("(?m)^\\s*3\\s+INTERNAL_ERROR$");
+        assertThat(help).containsMatch("(?m)^\\s*4\\s+NOT_FOUND$");
+    }
+
+    @Test
+    void rootHelpListsTheApisAndTheStandardErrors() {
+        assertThat(runErrors("--help")).isEqualTo(0);
+        assertThat(out.toString()).containsMatch("(?m)^\\s*4\\s+NOT_FOUND$");
+        assertThat(out.toString()).contains("UNKNOWN_OPERATION");
+        // the union of the commands' codes: crash has a result
+        assertThat(out.toString()).containsMatch("(?m)^\\s*1\\s+RESULT_FORMAT$");
+        assertThat(out.toString()).containsMatch("(?m)^\\s*2\\s+BAD_ARGUMENT, UNKNOWN_OPERATION$");
+        assertThat(out.toString()).doesNotContain("UNREACHABLE");
     }
 }

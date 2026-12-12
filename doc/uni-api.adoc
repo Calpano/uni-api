@@ -223,8 +223,9 @@ MCP:: Returns the entire envelope so the AI can see both the payload and feedbac
 ====
 In MCP, there are two error layers:
 
-* **Protocol-level errors** — JSON-RPC `{"error": {"code": -32xxx, "message": "..."}}` for things like unknown tool name or malformed request.
-* **Tool-level errors** — A normal tool result with `isError: true` and the error description in `content[].text`. This is the preferred way to signal domain errors (e.g. "report not found"), as the LLM can read and reason about the message.
+* **Protocol-level errors** — JSON-RPC `{"error": {"code": -32xxx, "message": "..."}}` for a malformed request, an unknown method, or invalid `params` of a method (`tools/list` with a cursor).
+An unknown tool name is not one of them in uni-api: the specification lists it as a protocol error (`-32602`), but uni-api answers it as a tool error with `UNKNOWN_OPERATION`, so that the model can read it (a known deviation, see link:features/argument-validation.adoc#transports[argument validation]).
+* **Tool-level errors** — A normal tool result with `isError: true` and the error description in `content[].text`. This is the preferred way to signal domain errors (e.g. "report not found"), as the LLM can read and reason about the message; uni-api answers invalid arguments and unknown tools so as well.
 
 Every entry in an operation's `errors[]` list automatically produces `isError: true` on the MCP transport.
 There is no per-error opt-out flag — if it is in the list, it is an error on all transports.

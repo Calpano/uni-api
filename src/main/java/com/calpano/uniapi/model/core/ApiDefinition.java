@@ -1,7 +1,9 @@
 package com.calpano.uniapi.model.core;
 import com.calpano.uniapi.model.auth.AuthScheme;
+import com.calpano.uniapi.model.param.Parameter;
 import com.calpano.uniapi.model.param.ParameterType;
 import com.calpano.uniapi.model.param.TypeRef;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +36,71 @@ public interface ApiDefinition {
 
     /** The license the API is offered under (OpenAPI {@code info.license}). */
     @Nullable LicenseInfo license();
+
+    /**
+     * Errors any operation can raise; an operation's own error of the same code wins. Empty for an API
+     * that declares none. See {@code doc/features/api-wide-errors.adoc}.
+     */
+    List<OperationError> errors();
+    /**
+     * Parameters every operation takes, such as a call id; an operation's own parameter of the same name
+     * wins, and an operation can leave one out ({@link Operation#withoutParams()}). Named parameters only
+     * (flags, single and list parameters), bound to query, header or cookie. Empty for an API that
+     * declares none. Adapters see them through {@link #paramsOf(Operation)}.
+     */
+    default List<Parameter> params() {
+        return List.of();
+    }
+    /**
+     * The parameters of an operation as every adapter sees them: its own, then the API's ({@link #params()})
+     * that it neither declares itself nor leaves out.
+     */
+    default List<Parameter> paramsOf(Operation op) {
+        if (params().isEmpty()) return op.params();
+        List<Parameter> all = new ArrayList<>(op.params());
+        Set<String> own = new HashSet<>();
+        for (Parameter p : op.params()) own.add(p.name());
+        for (Parameter p : params())
+            if (!own.contains(p.name()) && !op.withoutParams().contains(p.name())) all.add(p);
+        return List.copyOf(all);
+    }
+    /**
+     * How a server of this API checks arguments, when the definition says: {@code null} when it does not.
+     * {@link com.calpano.uniapi.executor.IExecutor#validation()} defaults to it; the live OpenAPI document
+     * writes the executor's mode as {@code x-uniapi-validation}, and the importer reads it back, so that a
+     * {@link com.calpano.uniapi.executor.RemoteRestExecutor} checks on the client side as the server does.
+     * See {@code doc/features/argument-validation.adoc}.
+     */
+    default com.calpano.uniapi.validation.@Nullable Validation validation() {
+        return null;
+    }
+
+    /**
+     * The effective errors of an operation, one per code: its own, then the API's, then the
+     * {@link com.calpano.uniapi.model.StandardErrors standard ones}. The first level that declares a code
+     * wins; the fields it leaves null come from the levels below.
+     *
+     * @param op the operation, or null for the errors of the API as a whole (API and standard ones)
+     */
+    default List<OperationError> errorsOf(@Nullable Operation op) {
+        return com.calpano.uniapi.model.ErrorLookup.errorsOf(this, op);
+    }
+
+    /** The error declared for this code where the operation (or, for null, the API) can see it, or null. */
+    default @Nullable OperationError errorOf(@Nullable Operation op, String code) {
+        return com.calpano.uniapi.model.ErrorLookup.errorOf(this, op, code);
+    }
+
+    /**
+     * The raised error, with what it leaves null ({@code httpStatus}, {@code exitCode}, {@code category})
+     * taken from the declaration of its code; its message stays. An error of a code nothing declares is
+     * returned as it is. Every adapter calls this before it answers.
+     *
+     * @param op the operation that raised it, or null when there is none (an unknown operation)
+     */
+    default OperationError resolveError(@Nullable Operation op, OperationError raised) {
+        return com.calpano.uniapi.model.ErrorLookup.resolve(this, op, raised);
+    }
     /**
      * Named types, referenced from anywhere in the API by a {@link TypeRef}; in insertion order.
      * Maps to {@code components/schemas} in OpenAPI.

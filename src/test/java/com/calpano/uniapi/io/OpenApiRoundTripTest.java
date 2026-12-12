@@ -151,6 +151,38 @@ class OpenApiRoundTripTest {
         }
 
         @Test
+        @DisplayName("API errors and error codes survive export and import")
+        void apiErrorsAndCodes() {
+            ApiDefinition def = ApiErrorsFixture.DEF;
+            ApiDefinition back = OpenApiImporter.fromString(OpenApiExporter.toYaml(def));
+            assertThat(back.errors().stream().map(e -> e.code() + " " + e.resolvedHttpStatus() + " " + e.message()).toList())
+                    .containsExactly("IO_ERROR 500 I/O failed", "NOT_FOUND 404 No such directory", "INTERNAL_ERROR 500 Internal error")
+                    .inOrder();
+            // an operation that inherits everything has no errors of its own
+            assertThat(findUniOp(back, "ls").errors()).isEmpty();
+            // an operation's own error, and its override of an API error, keep their codes
+            assertThat(findUniOp(back, "issue").errors().stream().map(e -> e.code() + " " + e.message()).toList())
+                    .containsExactly("NOT_FOUND No such issue", "READ_ONLY Read only").inOrder();
+            // the error body schema is no type of the API
+            assertThat(back.types()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("Two errors on one status both survive")
+        void twoErrorsOnOneStatus() {
+            ApiDefinition def = ApiErrorsFixture.DEF;
+            String yaml = OpenApiExporter.toYaml(def);
+            ApiDefinition back = OpenApiImporter.fromString(yaml);
+            // READ_ONLY (409) and CONFLICT (409) of the operation share one response
+            Operation write = findUniOp(back, "write");
+            assertThat(write.errors().stream().map(e -> e.code() + " " + e.resolvedHttpStatus() + " " + e.message()).toList())
+                    .containsExactly("CONFLICT 409 Changed meanwhile", "READ_ONLY 409 Read only");
+            // and IO_ERROR still shares 500 with INTERNAL_ERROR, both API errors, so nothing of the operation's
+            assertThat(write.errors().stream().map(OperationError::code).toList()).doesNotContain("IO_ERROR");
+            assertThat(OpenApiOracle.validateYaml(yaml).errors()).isEmpty();
+        }
+
+        @Test
         @DisplayName("First tag becomes the OperationGroup name")
         void firstTagGrouping() {
             assertThat(uniApi.groups().stream().map(OperationGroup::name).toList())
@@ -431,5 +463,24 @@ class OpenApiRoundTripTest {
     @SuppressWarnings("unused")
     private static <T> java.util.stream.Stream<T> Stream(T... items) {
         return java.util.Arrays.stream(items);
+    }
+
+    /** An API with API-wide errors, an override and two errors that share a status. */
+    static final class ApiErrorsFixture {
+        static final OperationError READ_ONLY = com.calpano.uniapi.model.ModelBuilder.error("READ_ONLY", "Read only").httpStatus(409).build();
+        static final ApiDefinition DEF = com.calpano.uniapi.model.ModelBuilder.api("adir", "2.1.0")
+                .error(com.calpano.uniapi.model.ModelBuilder.error("IO_ERROR", "I/O failed").httpStatus(500).exitCode(3).build())
+                .error(com.calpano.uniapi.model.ModelBuilder.error("NOT_FOUND", "No such directory").httpStatus(404).build())
+                .error(com.calpano.uniapi.model.ModelBuilder.error(com.calpano.uniapi.model.StandardErrors.INTERNAL_ERROR, "Internal error").exitCode(3).build())
+                .operation(com.calpano.uniapi.model.ModelBuilder.operation("ls")
+                        .result(com.calpano.uniapi.model.ModelBuilder.result(ParamBuilder.stringType().build()).build()).build())
+                .operation(com.calpano.uniapi.model.ModelBuilder.operation("issue")
+                        .param(ParamBuilder.single("id", ParamBuilder.stringType().build()).build())
+                        .error(com.calpano.uniapi.model.ModelBuilder.error("NOT_FOUND", "No such issue").httpStatus(404).build())
+                        .error(READ_ONLY).build())
+                .operation(com.calpano.uniapi.model.ModelBuilder.operation("write")
+                        .error(com.calpano.uniapi.model.ModelBuilder.error("CONFLICT", "Changed meanwhile").httpStatus(409).build())
+                        .error(READ_ONLY).build())
+                .build();
     }
 }

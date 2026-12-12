@@ -111,6 +111,7 @@ class ContentNegotiationTest {
 
         static HttpResponse<byte[]> post(String op, String accept) throws Exception {
             HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/operations/" + op))
+                    .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString("{}"));
             if (accept != null) b.header("Accept", accept);
             return CLIENT.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
@@ -210,7 +211,9 @@ class ContentNegotiationTest {
         @Test
         void formatChoosesAnyDeclaredFormat() {
             assertThat(run(false, "orders", "--format", "csv").out()).isEqualTo("id,item\n1,tea\n22,coffee\n");
-            assertThat(run(true, "orders", "--format", "markdown").out()).startsWith("| id | item |");
+            // a format the operation produces is a document: its bytes, never encoded again (round-33 feedback)
+            assertThat(new String(run(true, "orders", "--format", "markdown").bytes(),
+                    java.nio.charset.StandardCharsets.UTF_8)).startsWith("| id | item |");
             assertThat(run(false, "orders", "--format", "text").out()).isEqualTo("1\ttea\n22\tcoffee\n");
         }
 
@@ -218,7 +221,8 @@ class ContentNegotiationTest {
         void anUnknownFormatIsAUsageError() {
             Run r = run(false, "orders", "--format", "xml");
             assertThat(r.exit()).isEqualTo(2);
-            assertThat(r.err()).contains("Unknown format 'xml'; choose one of: json, csv, markdown, pdf, png, text");
+            // round 5: in the words of an enum violation
+            assertThat(r.err()).contains("Error [BAD_ARGUMENT]: --format: must be one of json, csv, markdown, pdf, png, text; got \"xml\"");
         }
 
         @Test
@@ -324,7 +328,9 @@ class ContentNegotiationTest {
         void anUnknownFormatIsAToolError() throws Exception {
             JsonNode r = call("orders", "{\"format\":\"xml\"}");
             assertThat(r.path("isError").asBoolean()).isTrue();
-            assertThat(r.path("content").get(0).path("text").asText()).contains("Unknown format 'xml'");
+            // round 5: in the words of an enum violation, as BAD_ARGUMENT
+            assertThat(r.path("content").get(0).path("text").asText())
+                    .startsWith("Error [BAD_ARGUMENT]: format: must be one of json, csv, markdown, pdf, png; got \"xml\"");
         }
     }
 }

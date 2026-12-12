@@ -4,7 +4,9 @@ import org.jspecify.annotations.Nullable;
 /**
  * A possible failure outcome for an {@link Operation}, with transport-native codes resolved by
  * {@link #resolvedHttpStatus()} and {@link #resolvedExitCode()}: explicit field → {@link ErrorCategory}
- * default → hard fallback (500 / 1).
+ * default → the {@link com.calpano.uniapi.model.StandardErrors standard error} of the same code, if it is
+ * one → hard fallback (500 / 1). So an unresolved {@code StandardErrors.badArgument("…")} answers 400 and
+ * exits 2 even where nobody called {@link ApiDefinition#resolveError}.
  */
 public interface OperationError {
     String code();
@@ -15,10 +17,14 @@ public interface OperationError {
 
     default int resolvedHttpStatus() {
         if (httpStatus() != null) return httpStatus();
-        return category() != null ? category().defaultHttpStatus() : 500;
+        if (category() != null) return category().defaultHttpStatus();
+        OperationError standard = com.calpano.uniapi.model.StandardErrors.byCode(code());
+        return standard != null && standard != this ? standard.resolvedHttpStatus() : 500;
     }
     default int resolvedExitCode() {
         if (exitCode() != null) return exitCode();
-        return category() != null ? category().defaultExitCode() : 1;
+        if (category() != null) return category().defaultExitCode();
+        OperationError standard = com.calpano.uniapi.model.StandardErrors.byCode(code());
+        return standard != null && standard != this ? standard.resolvedExitCode() : 1;
     }
 }

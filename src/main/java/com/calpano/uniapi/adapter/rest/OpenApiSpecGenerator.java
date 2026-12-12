@@ -1,6 +1,9 @@
 package com.calpano.uniapi.adapter.rest;
 
 import java.util.Locale;
+import com.calpano.uniapi.io.ErrorResponses;
+import com.calpano.uniapi.io.JsonSchemas;
+import com.calpano.uniapi.validation.Validation;
 import com.calpano.uniapi.model.param.ParameterBinding;
 import com.calpano.uniapi.model.HttpPaths;
 import com.calpano.uniapi.model.auth.ApiKeyAuth;
@@ -50,9 +53,35 @@ import java.util.Map;
  *   <li>Security schemes derived from the first entry in the definition's {@code auth()} list</li>
  *   <li>Named types ({@link ApiDefinition#types()}) → {@code components/schemas}; a {@link TypeRef}
  *       → {@code $ref}</li>
+ *   <li>Errors, the operation's, the API's and the standard ones → error responses, as
+ *       {@link ErrorResponses} writes them for the OpenAPI export too</li>
  * </ul>
  */
 public class OpenApiSpecGenerator {
+
+    private static final JsonSchemas SCHEMAS = new JsonSchemas("#/components/schemas/");
+    /**
+     * At the document root: how the server checks arguments, {@code STRICT}, {@code LENIENT} or {@code OFF}
+     * ({@link com.calpano.uniapi.executor.IExecutor#validation()}). {@code OpenApiImporter} reads it into
+     * {@link ApiDefinition#validation()}.
+     */
+    public static final String VALIDATION_EXTENSION = com.calpano.uniapi.io.OpenApiExporter.VALIDATION_EXTENSION;
+
+    private final Validation validation;
+
+    /** For an executor that validates its arguments strictly, the default. */
+    public OpenApiSpecGenerator() {
+        this(Validation.STRICT);
+    }
+
+    /**
+     * For an executor with this {@link com.calpano.uniapi.executor.IExecutor#validation()}: the document
+     * carries the constraints argument validation enforces, and in {@link Validation#STRICT} the body of
+     * {@code POST /api/operations/{name}} also says that it takes no other properties.
+     */
+    public OpenApiSpecGenerator(Validation validation) {
+        this.validation = validation;
+    }
 
     public Map<String, Object> generate(ApiDefinition def, String serverUrl) {
         Map<String, Object> spec = new LinkedHashMap<>();
@@ -100,48 +129,61 @@ public class OpenApiSpecGenerator {
             components.put("securitySchemes", securitySchemes);
             spec.put("security", List.of(Map.of(securitySchemes.keySet().iterator().next(), List.of())));
         }
-        if (!def.types().isEmpty()) {
-            Map<String, Object> schemas = new LinkedHashMap<>();
-            def.types().forEach((name, type) -> schemas.put(name, typeToSchema(type)));
-            components.put("schemas", schemas);
+        ErrorResponses errors = new ErrorResponses(def);
+        Map<String, Object> schemas = new LinkedHashMap<>();
+        def.types().forEach((name, type) -> schemas.put(name, typeToSchema(type)));
+        schemas.put(errors.schemaName(), errors.errorSchema());
+        components.put("schemas", schemas);
+        // API-wide parameters once, as the export writes them; an operation at its own path refers to them
+        if (!def.params().isEmpty()) {
+            Map<String, Object> parameters = new LinkedHashMap<>();
+            for (Parameter p : def.params()) parameters.put(p.name(), parameterObject(def, p));
+            components.put("parameters", parameters);
         }
-        if (!components.isEmpty()) spec.put("components", components);
+        spec.put("components", components);
 
         // ── paths ─────────────────────────────────────────────────────────────
         Map<String, Object> paths = new LinkedHashMap<>();
-        collectPaths(def, def.operations(), paths);
-        for (OperationGroup g : def.groups()) collectGroupPaths(def, g, paths);
+        collectPaths(def, errors, def.operations(), paths);
+        for (OperationGroup g : def.groups()) collectGroupPaths(def, errors, g, paths);
         spec.put("paths", paths);
+        // after the paths, which add the merged error responses they refer to
+        components.put("responses", errors.componentResponses());
+        spec.put(ErrorResponses.API_ERRORS_EXTENSION, errors.apiCodes());
+        if (!def.params().isEmpty())
+            spec.put(com.calpano.uniapi.io.OpenApiExporter.API_PARAMS_EXTENSION, def.params().stream().map(Parameter::name).toList());
+        // how this server checks arguments, so that a RemoteRestExecutor on this spec checks the same
+        spec.put(VALIDATION_EXTENSION, validation.name());
 
         return spec;
     }
 
     // ── path collection ───────────────────────────────────────────────────────
 
-    private void collectPaths(ApiDefinition def, List<Operation> ops, Map<String, Object> paths) {
+    private void collectPaths(ApiDefinition def, ErrorResponses errors, List<Operation> ops, Map<String, Object> paths) {
         for (Operation op : ops) {
             // An operation is served at its own path when it has one; an operationId is unique, so
             // the uni-api route, which serves it too, is not listed again
             if (op.path() != null) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> item = (Map<String, Object>) paths.computeIfAbsent(op.path(), k -> new LinkedHashMap<>());
-                item.put(HttpPaths.methodOf(op).name().toLowerCase(Locale.ROOT), buildOperation(def, op, true));
+                item.put(HttpPaths.methodOf(op).name().toLowerCase(Locale.ROOT), buildOperation(def, errors, op, true));
             } else {
                 Map<String, Object> item = new LinkedHashMap<>();
-                item.put("post", buildOperation(def, op, false));
+                item.put("post", buildOperation(def, errors, op, false));
                 paths.put("/api/operations/" + op.name(), item);
             }
         }
     }
 
-    private void collectGroupPaths(ApiDefinition def, OperationGroup group, Map<String, Object> paths) {
-        collectPaths(def, group.operations(), paths);
-        for (OperationGroup nested : group.nested()) collectGroupPaths(def, nested, paths);
+    private void collectGroupPaths(ApiDefinition def, ErrorResponses errors, OperationGroup group, Map<String, Object> paths) {
+        collectPaths(def, errors, group.operations(), paths);
+        for (OperationGroup nested : group.nested()) collectGroupPaths(def, errors, nested, paths);
     }
 
     // ── operation object ──────────────────────────────────────────────────────
 
-    private Map<String, Object> buildOperation(ApiDefinition def, Operation op, boolean ownPath) {
+    private Map<String, Object> buildOperation(ApiDefinition def, ErrorResponses errors, Operation op, boolean ownPath) {
         Map<String, Object> opObj = new LinkedHashMap<>();
         opObj.put("operationId", op.name());
         if (op.description() != null) opObj.put("summary", op.description());
@@ -151,7 +193,7 @@ public class OpenApiSpecGenerator {
         List<String> required = new ArrayList<>();
         List<Map<String, Object>> parameters = new ArrayList<>();
 
-        for (Parameter p : op.params()) {
+        for (Parameter p : def.paramsOf(op)) {
             if (ownPath) {
                 // Each parameter where its binding says; the body parameter is the whole body
                 ParameterBinding binding = HttpPaths.bindingOf(p);
@@ -161,22 +203,13 @@ public class OpenApiSpecGenerator {
                             ? "application/octet-stream" : "application/json";
                     Map<String, Object> body = new LinkedHashMap<>();
                     if (p.description() != null) body.put("description", p.description());
-                    body.put("required", p.required());
+                    body.put("required", JsonSchemas.mustGive(def, p));
                     body.put("content", Map.of(mediaType, Map.of("schema", schema)));
                     opObj.put("requestBody", body);
+                } else if (def.params().contains(p)) {
+                    parameters.add(new LinkedHashMap<>(Map.of("$ref", "#/components/parameters/" + p.name())));
                 } else {
-                    Map<String, Object> param = new LinkedHashMap<>();
-                    param.put("name", p.name());
-                    param.put("in", switch (binding) {
-                        case PATH -> "path";
-                        case HEADER -> "header";
-                        case COOKIE_ENV_VAR -> "cookie";
-                        default -> "query";
-                    });
-                    if (p.description() != null) param.put("description", p.description());
-                    if (binding == ParameterBinding.PATH || p.required()) param.put("required", true);
-                    param.put("schema", schema);
-                    parameters.add(param);
+                    parameters.add(parameterObject(def, p));
                 }
                 continue;
             }
@@ -184,7 +217,7 @@ public class OpenApiSpecGenerator {
             if (p.source() == ParameterSource.AUTH) propSchema.put("x-auth-param", true);
             if (p.description() != null) propSchema.put("description", p.description());
             properties.put(p.name(), propSchema);
-            if (!p.allowNull()) required.add(p.name());
+            if (JsonSchemas.mustGive(def, p)) required.add(p.name());
         }
 
         if (!parameters.isEmpty()) opObj.put("parameters", parameters);
@@ -193,6 +226,7 @@ public class OpenApiSpecGenerator {
             bodySchema.put("type", "object");
             bodySchema.put("properties", properties);
             if (!required.isEmpty()) bodySchema.put("required", required);
+            if (validation == Validation.STRICT) bodySchema.put("additionalProperties", false);
 
             opObj.put("requestBody", Map.of(
                     "content", Map.of(
@@ -209,58 +243,38 @@ public class OpenApiSpecGenerator {
             for (ResultFormat f : result.formats())
                 content.put(f.mediaType(), Map.of("schema", typeToSchema(f.type() != null ? f.type() : result.type())));
             responses.put("200", Map.of("description", "Success", "content", content));
-            responses.put("406", Map.of("description", "None of the media types the Accept header allows"));
         }
-        if (ownPath && op.params().stream().anyMatch(p -> HttpPaths.bindingOf(p) != ParameterBinding.BODY))
-            responses.put("400", Map.of("description", "A parameter is not of its type"));
-        for (var error : op.errors()) {
-            int status = error.resolvedHttpStatus();
-            responses.put(String.valueOf(status), Map.of("description", error.message()));
-        }
+        responses.putAll(errors.operationResponses(op));
         opObj.put("responses", responses);
 
         return opObj;
     }
 
+    /** An OpenAPI parameter object: name, where, description, whether required, schema. */
+    private Map<String, Object> parameterObject(ApiDefinition def, Parameter p) {
+        ParameterBinding binding = HttpPaths.bindingOf(p);
+        Map<String, Object> param = new LinkedHashMap<>();
+        param.put("name", p.name());
+        param.put("in", switch (binding) {
+            case PATH -> "path";
+            case HEADER -> "header";
+            case COOKIE_ENV_VAR -> "cookie";
+            default -> "query";
+        });
+        if (p.description() != null) param.put("description", p.description());
+        if (binding == ParameterBinding.PATH || JsonSchemas.mustGive(def, p)) param.put("required", true);
+        param.put("schema", paramToSchema(p));
+        return param;
+    }
+
     // ── parameter → schema ────────────────────────────────────────────────────
 
     private Map<String, Object> paramToSchema(Parameter p) {
-        return switch (p) {
-            case Flag ignored        -> new LinkedHashMap<>(Map.of("type", "boolean"));
-            case SingleParam s       -> typeToSchema(s.type());
-            case ListParam ignored   -> new LinkedHashMap<>(Map.of("type", "array", "items", Map.of("type", "string")));
-            case PositionalParam pos -> typeToSchema(pos.type());
-        };
+        return SCHEMAS.param(p);
     }
 
     private Map<String, Object> typeToSchema(ParameterType t) {
-        Map<String, Object> schema = bareTypeToSchema(t);
-        if (t.description() != null) schema.put("description", t.description());
-        return schema;
-    }
-
-    private Map<String, Object> bareTypeToSchema(ParameterType t) {
-        return switch (t) {
-            case SecretType ignored   -> new LinkedHashMap<>(Map.of("type", "string", "format", "password"));
-            case IntegerType ignored  -> new LinkedHashMap<>(Map.of("type", "integer"));
-            case StringType ignored   -> new LinkedHashMap<>(Map.of("type", "string"));
-            case NumberType ignored   -> new LinkedHashMap<>(Map.of("type", "number"));
-            case BooleanType ignored  -> new LinkedHashMap<>(Map.of("type", "boolean"));
-            case ArrayType at         -> new LinkedHashMap<>(Map.of("type", "array", "items", typeToSchema(at.items())));
-            case ObjectType ot        -> {
-                Map<String, Object> s = new LinkedHashMap<>();
-                s.put("type", "object");
-                if (!ot.properties().isEmpty()) {
-                    Map<String, Object> props = new LinkedHashMap<>();
-                    ot.properties().forEach((k, v) -> props.put(k, typeToSchema(v)));
-                    s.put("properties", props);
-                }
-                if (!ot.required().isEmpty()) s.put("required", ot.required());
-                yield s;
-            }
-            case BinaryType ignored   -> new LinkedHashMap<>(Map.of("type", "string", "format", "binary"));
-            case TypeRef ref          -> new LinkedHashMap<>(Map.of("$ref", "#/components/schemas/" + ref.name()));
-        };
+        return SCHEMAS.type(t);
     }
 
     // ── security schemes ──────────────────────────────────────────────────────

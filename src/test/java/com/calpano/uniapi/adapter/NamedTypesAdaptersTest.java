@@ -46,7 +46,8 @@ class NamedTypesAdaptersTest {
     void restSpecHasComponentsAndRefs() {
         Map<String, Object> spec = new OpenApiSpecGenerator().generate(DEF, "http://localhost");
         Map<String, Object> schemas = (Map<String, Object>) ((Map<String, Object>) spec.get("components")).get("schemas");
-        assertThat(schemas.keySet()).containsExactly("Color", "Pet").inOrder();
+        // the API's types, then the error body every error response refers to
+        assertThat(schemas.keySet()).containsExactly("Color", "Pet", "Error").inOrder();
 
         Map<String, Object> pet = (Map<String, Object>) schemas.get("Pet");
         Map<String, Object> friends = (Map<String, Object>) ((Map<String, Object>) pet.get("properties")).get("friends");
@@ -67,7 +68,10 @@ class NamedTypesAdaptersTest {
     void mcpToolSchemaUsesTheReferencedType() {
         String response = new McpHandler(EXECUTOR).handle(
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
-        assertThat(response).contains("\"color\":{\"type\":\"string\"}");
-        assertThat(response).contains("\"pet\":{\"type\":\"object\"}");
+        // named types under $defs, with their constraints (argument validation, 2.1.0)
+        assertThat(response).contains("\"color\":{\"$ref\":\"#/$defs/Color\"}");
+        assertThat(response).contains("\"pet\":{\"$ref\":\"#/$defs/Pet\"}");
+        assertThat(response).contains("\"Color\":{\"type\":\"string\",\"enum\":[\"red\",\"green\"]}");
+        assertThat(response).contains("\"Pet\":{\"type\":\"object\"");
     }
 }

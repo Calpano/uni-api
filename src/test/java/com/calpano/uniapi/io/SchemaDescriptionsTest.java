@@ -205,8 +205,9 @@ class SchemaDescriptionsTest {
         void mcpInputSchemaDescribesEveryParameter() {
             String response = new McpHandler(EXECUTOR).handle(
                     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
-            assertThat(response).contains("\"color\":{\"type\":\"string\",\"description\":\"A paint color\"}");
-            assertThat(response).contains("\"pet\":{\"type\":\"object\",\"description\":\"The pet to paint\"}");
+            // named types are referenced under $defs since 2.1.0
+            assertThat(response).contains("\"color\":{\"$ref\":\"#/$defs/Color\",\"description\":\"A paint color\"}");
+            assertThat(response).contains("\"pet\":{\"$ref\":\"#/$defs/Pet\",\"description\":\"The pet to paint\"}");
         }
 
         @Test

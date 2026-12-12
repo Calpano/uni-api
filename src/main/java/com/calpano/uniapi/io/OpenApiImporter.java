@@ -5,6 +5,7 @@ import com.calpano.uniapi.model.Formats;
 import com.calpano.uniapi.model.HttpPaths;
 import com.calpano.uniapi.model.ModelBuilder;
 import com.calpano.uniapi.model.ParamBuilder;
+import com.calpano.uniapi.model.StandardErrors;
 import com.calpano.uniapi.model.auth.*;
 import com.calpano.uniapi.model.core.*;
 import com.calpano.uniapi.model.param.*;
@@ -42,7 +43,10 @@ import java.util.regex.Pattern;
  *       a tag with {@code x-uniapi-parent} → a nested group</li>
  *   <li>Path/query/header/cookie parameters → {@link SingleParam} with matching {@link ParameterBinding}</li>
  *   <li>Request body → {@code body} {@link SingleParam} with {@link ParameterBinding#BODY}</li>
- *   <li>2xx response → {@link OperationResult}; 4xx/5xx → {@link OperationError} with {@link ErrorCategory}</li>
+ *   <li>2xx response → {@link OperationResult}; 4xx/5xx → {@link OperationError} with {@link ErrorCategory},
+ *       its code from the {@code code} enum of its schema where there is exactly one, else {@code HTTP_nnn}</li>
+ *   <li>API errors ({@link ApiDefinition#errors()}): the codes in {@code x-uniapi-errors}; without it, each
+ *       {@code components/responses} entry with a 4xx/5xx status that every operation refers to</li>
  *   <li>Security schemes → {@link AuthScheme} subtypes; added as API-level defaults</li>
  *   <li>JSON Schema types → {@link ParameterType} hierarchy; {@code components/schemas} → named types
  *       ({@link ApiDefinition#types()}), and each schema {@code $ref} → a {@link TypeRef}</li>
@@ -143,6 +147,16 @@ public class OpenApiImporter {
             api.description(openAPI.getInfo().getDescription());
         importInfoAndServers(openAPI, api);
         Ctx ctx = new Ctx(openAPI.getComponents() != null ? openAPI.getComponents() : new Components(), api, options);
+        importApiErrors(openAPI, ctx);
+        importApiParams(openAPI, ctx);
+        if (openAPI.getExtensions() != null
+                && openAPI.getExtensions().get(OpenApiExporter.VALIDATION_EXTENSION) instanceof String mode) {
+            try {
+                api.validation(com.calpano.uniapi.validation.Validation.valueOf(mode.strip().toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException unknown) {
+                // a mode this version does not know: not said
+            }
+        }
 
         // Security schemes → API-level auth defaults
         if (ctx.components.getSecuritySchemes() != null) {
@@ -172,8 +186,11 @@ public class OpenApiImporter {
         }
 
         // Every named schema becomes a named type, used or not, in the order of the document
+        // but the error body that uni-api's own export adds
         if (ctx.components.getSchemas() != null)
-            ctx.components.getSchemas().keySet().forEach(ctx::register);
+            ctx.components.getSchemas().forEach((schemaName, schema) -> {
+                if (!isErrorSchema(schema)) ctx.register(schemaName);
+            });
 
         buildGroupTree(openAPI.getTags(), groups).forEach(api::group);
         ungrouped.forEach(api::operation);
@@ -280,6 +297,14 @@ public class OpenApiImporter {
         /** Schema names registered, or being converted right now (so recursion stops at the reference). */
         final Set<String> named = new HashSet<>();
         final ImportOptions options;
+        /** Whether the document lists its API errors in {@code x-uniapi-errors}, as uni-api writes it. */
+        boolean fromUniApi;
+        /** {@code components/responses} name → the API error it declares. */
+        final Map<String, OperationError> apiErrorByComponent = new LinkedHashMap<>();
+        /** Code → API error. */
+        final Map<String, OperationError> apiErrorByCode = new LinkedHashMap<>();
+        /** Names of the API-wide parameters, from {@code x-uniapi-params}. */
+        final Set<String> apiParams = new LinkedHashSet<>();
 
         Ctx(Components components, ModelBuilder.ApiDefinitionBuilder api, ImportOptions options) {
             this.components = components;
@@ -359,16 +384,26 @@ public class OpenApiImporter {
         builder.path(path);
         if (Boolean.TRUE.equals(op.getDeprecated())) builder.deprecated();
 
-        // Parameters: merge path-level + operation-level (operation wins on name clash)
+        // Parameters: merge path-level + operation-level (operation wins on name clash); a reference to an
+        // API-wide parameter is not one of the operation's own
         Map<String, io.swagger.v3.oas.models.parameters.Parameter> paramMap = new LinkedHashMap<>();
-        if (pathItem.getParameters() != null)
-            pathItem.getParameters().stream().map(ctx::deref)
-                    .forEach(p -> { if (p.getName() != null) paramMap.put(p.getName(), p); });
-        if (op.getParameters() != null)
-            op.getParameters().stream().map(ctx::deref)
-                    .forEach(p -> { if (p.getName() != null) paramMap.put(p.getName(), p); });
+        Set<String> apiParamsTaken = new HashSet<>();
+        List<io.swagger.v3.oas.models.parameters.Parameter> raw = new ArrayList<>();
+        if (pathItem.getParameters() != null) raw.addAll(pathItem.getParameters());
+        if (op.getParameters() != null) raw.addAll(op.getParameters());
+        for (io.swagger.v3.oas.models.parameters.Parameter r : raw) {
+            if (r.get$ref() != null && r.get$ref().startsWith(OpenApiExporter.PARAMETER_REF_PREFIX)
+                    && ctx.apiParams.contains(refName(r.get$ref()))) {
+                apiParamsTaken.add(refName(r.get$ref()));
+                continue;
+            }
+            io.swagger.v3.oas.models.parameters.Parameter p = ctx.deref(r);
+            if (p.getName() != null) paramMap.put(p.getName(), p);
+        }
         paramMap.values().stream().map(p -> convertParameter(ctx, p))
                 .filter(Objects::nonNull).forEach(builder::param);
+        for (String apiParam : ctx.apiParams)
+            if (!apiParamsTaken.contains(apiParam) && !paramMap.containsKey(apiParam)) builder.withoutParam(apiParam);
         if (ctx.options.addsMissingPathParameters()) {
             // Only on request: the document is wrong, and the caller has said to fix it this way
             Set<String> declared = new HashSet<>();
@@ -386,7 +421,20 @@ public class OpenApiImporter {
         }
 
         // Responses
+        if (ctx.fromUniApi) {
+            // an API error that the operation's responses do not mention, uni-api's export left out for it
+            Set<String> mentioned = new HashSet<>();
+            if (op.getResponses() != null)
+                op.getResponses().forEach((statusCode, r) -> {
+                    if (r.get$ref() != null && ctx.apiErrorByComponent.containsKey(refName(r.get$ref())))
+                        mentioned.add(ctx.apiErrorByComponent.get(refName(r.get$ref())).code());
+                    mentioned.addAll(codesOf(ctx.deref(r)));
+                });
+            for (String code : ctx.apiErrorByCode.keySet())
+                if (!mentioned.contains(code)) builder.withoutError(code);
+        }
         if (op.getResponses() != null) {
+            Set<String> codes = new HashSet<>();
             op.getResponses().forEach((statusCode, r) -> {
                 if ("default".equals(statusCode)) return;
                 ApiResponse response = ctx.deref(r);
@@ -395,8 +443,8 @@ public class OpenApiImporter {
                     if (code >= 200 && code < 300) {
                         OperationResult result = convertSuccessResponse(ctx, response);
                         if (result != null) builder.result(result);
-                    } else {
-                        builder.error(convertErrorResponse(code, response));
+                    } else if (!inheritsError(ctx, r)) {
+                        convertErrorResponse(ctx, code, response, codes).forEach(builder::error);
                     }
                 } catch (NumberFormatException ignored) {}
             });
@@ -423,6 +471,7 @@ public class OpenApiImporter {
                 .binding(binding)
                 .required(Boolean.TRUE.equals(p.getRequired()));
         if (p.getDescription() != null) b.description(p.getDescription());
+        paramDefault(p.getSchema(), type, b);
         return b.build();
     }
 
@@ -437,10 +486,45 @@ public class OpenApiImporter {
                 .binding(ParameterBinding.BODY)
                 .required(Boolean.TRUE.equals(rb.getRequired()));
         if (rb.getDescription() != null) b.description(rb.getDescription());
+        paramDefault(schema, type, b);
         return b.build();
     }
 
+    /**
+     * The {@code default} of a parameter's schema where its type does not keep it (an array, an object, a
+     * reference): the parameter's own default. A scalar type keeps its default itself.
+     */
+    private static void paramDefault(@Nullable Schema<?> schema, ParameterType type, ParamBuilder.SingleParamBuilder b) {
+        if (schema == null || schema.getDefault() == null || type.defaultValue() != null) return;
+        Object value = jsonValue(schema.getDefault());
+        if (value != null) b.defaultValue(value);
+    }
+
+    /** A schema's {@code default} as a plain JSON value: {@code List}, {@code Map}, number, string, boolean. */
+    private static @Nullable Object jsonValue(@Nullable Object value) {
+        if (value == null) return null;
+        try {
+            return io.swagger.v3.core.util.Json.mapper().convertValue(value, Object.class);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     // ── Response conversion ───────────────────────────────────────────────────
+
+    /** The {@code x-uniapi-text-view} of a response; null if absent or not understood. */
+    private static @Nullable TextView textViewOf(@Nullable Object ext) {
+        if (!(ext instanceof Map<?, ?> m) || !(m.get("kind") instanceof String kind)) return null;
+        TextView.Kind k;
+        try {
+            k = TextView.Kind.valueOf(kind.toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        List<String> columns = new ArrayList<>();
+        if (m.get("columns") instanceof List<?> l) for (Object o : l) columns.add(String.valueOf(o));
+        return new TextView(k, m.get("path") instanceof String p ? p : null, columns);
+    }
 
     private static @Nullable OperationResult convertSuccessResponse(Ctx ctx, ApiResponse response) {
         if (response.getContent() == null || response.getContent().isEmpty()) return null;
@@ -452,6 +536,9 @@ public class OpenApiImporter {
 
         boolean streaming = OpenApiExporter.STREAM_TYPES.contains(contentType);
         ModelBuilder.OperationResultBuilder b = ModelBuilder.result(type).streaming(streaming);
+        TextView view = response.getExtensions() == null ? null
+                : textViewOf(response.getExtensions().get(OpenApiExporter.TEXT_VIEW_EXTENSION));
+        if (view != null) b.textView(view);
 
         // One format per media type. JSON and YAML of the result type itself are rendered by uni-api;
         // every other one, CSV included, is what the server behind the spec writes, with its own schema
@@ -479,12 +566,181 @@ public class OpenApiImporter {
         return n;
     }
 
-    private static OperationError convertErrorResponse(int code, ApiResponse response) {
-        String message = nvl(response.getDescription(), "HTTP " + code);
-        ModelBuilder.OperationErrorBuilder b = ModelBuilder.error("HTTP_" + code, message).httpStatus(code);
-        ErrorCategory category = httpStatusToCategory(code);
+    // ── Errors ────────────────────────────────────────────────────────────────
+
+    /**
+     * The API errors: the codes in {@code x-uniapi-errors}, each declared by the component response of
+     * that name; without it, each component response with a 4xx or 5xx status that every operation refers
+     * to, always with that status. Registers them with {@code ctx.api}.
+     */
+    private static void importApiErrors(OpenAPI openAPI, Ctx ctx) {
+        Map<String, ApiResponse> components = ctx.components.getResponses() != null
+                ? ctx.components.getResponses() : Map.of();
+        // which operations refer to which component response, at which status
+        Map<String, Set<String>> statusesOf = new HashMap<>();
+        Map<String, Integer> operationsReferring = new HashMap<>();
+        Map<String, Integer> statusOfCode = new HashMap<>();
+        int operations = 0;
+        if (openAPI.getPaths() != null) {
+            for (PathItem item : openAPI.getPaths().values()) {
+                for (io.swagger.v3.oas.models.Operation op : ctx.deref(item).readOperations()) {
+                    operations++;
+                    if (op.getResponses() == null) continue;
+                    Set<String> referred = new HashSet<>();
+                    op.getResponses().forEach((status, r) -> {
+                        if (r.get$ref() != null) {
+                            String name = refName(r.get$ref());
+                            statusesOf.computeIfAbsent(name, k -> new HashSet<>()).add(status);
+                            referred.add(name);
+                            // a merged response of several codes, as uni-api's export shares them
+                            List<String> merged = codesOf(ctx.deref(r));
+                            if (merged.size() > 1 && status.matches("\\d{3}"))
+                                for (String code : merged) statusOfCode.putIfAbsent(code, Integer.parseInt(status));
+                        } else if (status.matches("\\d{3}")) {
+                            for (String code : codesOf(r)) statusOfCode.putIfAbsent(code, Integer.parseInt(status));
+                        }
+                    });
+                    referred.forEach(name -> operationsReferring.merge(name, 1, Integer::sum));
+                }
+            }
+        }
+
+        Object listed = openAPI.getExtensions() != null
+                ? openAPI.getExtensions().get(ErrorResponses.API_ERRORS_EXTENSION) : null;
+        if (listed instanceof List<?> codes) {
+            ctx.fromUniApi = true;
+            for (Object o : codes) {
+                if (!(o instanceof String code) || !components.containsKey(code)) continue;
+                ApiResponse response = ctx.deref(components.get(code));
+                OperationError standard = StandardErrors.byCode(code);
+                Set<String> referredAt = statusesOf.getOrDefault(code, Set.of());
+                int status = standard != null ? standard.resolvedHttpStatus()
+                        : referredAt.size() == 1 && referredAt.iterator().next().matches("\\d{3}")
+                                ? Integer.parseInt(referredAt.iterator().next())
+                                : statusOfCode.getOrDefault(code, 500);
+                addApiError(ctx, code, code, status, response);
+            }
+            return;
+        }
+        if (operations == 0) return;
+        for (Map.Entry<String, ApiResponse> c : components.entrySet()) {
+            Set<String> statuses = statusesOf.getOrDefault(c.getKey(), Set.of());
+            if (operationsReferring.getOrDefault(c.getKey(), 0) != operations || statuses.size() != 1) continue;
+            String statusKey = statuses.iterator().next();
+            if (!statusKey.matches("[45]\\d\\d")) continue;
+            int status = Integer.parseInt(statusKey);
+            ApiResponse response = ctx.deref(c.getValue());
+            String code = codeOf(codesOf(response), status, ctx.apiErrorByCode.keySet());
+            if (code == null) continue;
+            addApiError(ctx, c.getKey(), code, status, response);
+        }
+    }
+
+    /** The API-wide parameters: the names in {@code x-uniapi-params}, each from {@code components/parameters}. */
+    private static void importApiParams(OpenAPI openAPI, Ctx ctx) {
+        Object listed = openAPI.getExtensions() != null
+                ? openAPI.getExtensions().get(OpenApiExporter.API_PARAMS_EXTENSION) : null;
+        if (!(listed instanceof List<?> names) || ctx.components.getParameters() == null) return;
+        for (Object o : names) {
+            if (!(o instanceof String name)) continue;
+            var component = ctx.components.getParameters().get(name);
+            if (component == null) continue;
+            Parameter p = convertParameter(ctx, ctx.deref(component));
+            if (p == null) continue;
+            ctx.apiParams.add(name);
+            ctx.api.param(p);
+        }
+    }
+
+    private static void addApiError(Ctx ctx, String component, String code, int status, ApiResponse response) {
+        OperationError error = error(code, nvl(response.getDescription(), "HTTP " + status), status);
+        ctx.apiErrorByComponent.put(component, error);
+        ctx.apiErrorByCode.put(code, error);
+        ctx.api.error(error);
+    }
+
+    /** A {@code $ref} to a response that declares an API error, or, in uni-api's own export, a standard one. */
+    private static boolean inheritsError(Ctx ctx, ApiResponse raw) {
+        if (raw.get$ref() == null) return false;
+        String name = refName(raw.get$ref());
+        return ctx.apiErrorByComponent.containsKey(name) || ctx.fromUniApi && StandardErrors.isStandard(name);
+    }
+
+    /**
+     * The errors of one response: one per code of its {@code code} enum, else one {@code HTTP_nnn}. A code
+     * whose API or standard error says the same is left out: the operation has it anyway.
+     *
+     * @param used the codes the operation has so far; a code is not used twice
+     */
+    private static List<OperationError> convertErrorResponse(Ctx ctx, int status, ApiResponse response, Set<String> used) {
+        String description = nvl(response.getDescription(), "HTTP " + status);
+        List<String> codes = codesOf(response);
+        Map<String, String> messages = codes.size() > 1 ? ErrorResponses.parseMerged(description, codes) : Map.of();
+        List<OperationError> errors = new ArrayList<>();
+        for (String c : codes.isEmpty() ? List.of("HTTP_" + status) : codes) {
+            String message = messages.getOrDefault(c, description);
+            OperationError inherited = ctx.apiErrorByCode.containsKey(c) ? ctx.apiErrorByCode.get(c) : StandardErrors.byCode(c);
+            if (inherited != null && inherited.resolvedHttpStatus() == status && inherited.message().equals(message)) continue;
+            String code = codeOf(List.of(c), status, used);
+            if (code == null) continue;
+            used.add(code);
+            errors.add(error(code, message, status));
+            if (codes.size() == 1 || codes.isEmpty()) break;
+        }
+        return errors;
+    }
+
+    /**
+     * The code for an error of this status: the only one of {@code codes}, unless taken, or a standard code
+     * with another status; else {@code HTTP_nnn}, unless taken; else null.
+     */
+    private static @Nullable String codeOf(List<String> codes, int status, Set<String> taken) {
+        if (codes.size() == 1) {
+            String code = codes.get(0);
+            OperationError standard = StandardErrors.byCode(code);
+            if (!taken.contains(code) && (standard == null || standard.resolvedHttpStatus() == status)) return code;
+        }
+        String fallback = "HTTP_" + status;
+        return taken.contains(fallback) ? null : fallback;
+    }
+
+    private static OperationError error(String code, String message, int status) {
+        ModelBuilder.OperationErrorBuilder b = ModelBuilder.error(code, message).httpStatus(status);
+        ErrorCategory category = httpStatusToCategory(status);
         if (category != null) b.category(category);
         return b.build();
+    }
+
+    /** The values of the {@code code} property's {@code enum} (or {@code const}) in the response's schema, also in an {@code allOf} part. */
+    private static List<String> codesOf(ApiResponse response) {
+        if (response.getContent() == null) return List.of();
+        for (MediaType media : response.getContent().values()) {
+            List<String> codes = codesOf(media.getSchema());
+            if (!codes.isEmpty()) return codes;
+        }
+        return List.of();
+    }
+
+    private static List<String> codesOf(@Nullable Schema<?> schema) {
+        if (schema == null) return List.of();
+        if (schema.getProperties() != null && schema.getProperties().get("code") instanceof Schema<?> code) {
+            List<String> values = new ArrayList<>();
+            if (code.getEnum() != null) for (Object v : code.getEnum()) if (v != null) values.add(String.valueOf(v));
+            if (values.isEmpty() && code.getConst() != null) values.add(String.valueOf(code.getConst()));
+            if (!values.isEmpty()) return values;
+        }
+        if (schema.getAllOf() != null)
+            for (Schema<?> part : schema.getAllOf()) {
+                List<String> codes = codesOf(part);
+                if (!codes.isEmpty()) return codes;
+            }
+        return List.of();
+    }
+
+    /** The error body schema of uni-api's own export, which is no type of the API. */
+    private static boolean isErrorSchema(Schema<?> schema) {
+        return schema.getExtensions() != null
+                && Boolean.TRUE.equals(schema.getExtensions().get(ErrorResponses.ERROR_SCHEMA_EXTENSION));
     }
 
     // ── Security scheme conversion ────────────────────────────────────────────
@@ -565,6 +821,9 @@ public class OpenApiImporter {
             return ctx.register(name) ? ParamBuilder.typeRef(name) : ParamBuilder.stringType().build();
         }
         if (schema.getAllOf() != null && !schema.getAllOf().isEmpty()) return mergeAllOf(ctx, schema);
+        ParameterType single = acceptingSingle(ctx, schema);
+        if (single != null) return single;
+        if (isAny(schema)) return ParamBuilder.anyType();
 
         String type   = typeOf(schema);
         String format = schema.getFormat();
@@ -576,23 +835,40 @@ public class OpenApiImporter {
         return switch (nvl(type, "string")) {
             case "integer" -> {
                 ParamBuilder.IntegerTypeBuilder b = ParamBuilder.integerType();
-                if (schema.getMinimum() != null) b.minValue(schema.getMinimum().longValue());
-                if (schema.getMaximum() != null) b.maxValue(schema.getMaximum().longValue());
+                if (schema.getMinimum() != null) b.minValue(schema.getMinimum().longValue(), Boolean.TRUE.equals(schema.getExclusiveMinimum()));
+                if (schema.getMaximum() != null) b.maxValue(schema.getMaximum().longValue(), Boolean.TRUE.equals(schema.getExclusiveMaximum()));
+                if (schema.getExclusiveMinimumValue() != null) b.exclusiveMinValue(schema.getExclusiveMinimumValue().longValue());
+                if (schema.getExclusiveMaximumValue() != null) b.exclusiveMaxValue(schema.getExclusiveMaximumValue().longValue());
+                List<Long> values = enumNumbers(schema).stream().map(java.math.BigDecimal::longValue).toList();
+                if (!values.isEmpty()) b.enumValues(values.toArray(Long[]::new));
+                java.math.BigDecimal dflt = number(schema.getDefault());
+                if (dflt != null && dflt.stripTrailingZeros().scale() <= 0 && fits(b.build(), dflt.longValue()))
+                    b.defaultValue(dflt.longValue());
                 yield b.build();
             }
             case "number" -> {
                 ParamBuilder.NumberTypeBuilder b = ParamBuilder.numberType();
-                if (schema.getMinimum() != null) b.minValue(schema.getMinimum().doubleValue());
-                if (schema.getMaximum() != null) b.maxValue(schema.getMaximum().doubleValue());
+                if (schema.getMinimum() != null) b.minValue(schema.getMinimum().doubleValue(), Boolean.TRUE.equals(schema.getExclusiveMinimum()));
+                if (schema.getMaximum() != null) b.maxValue(schema.getMaximum().doubleValue(), Boolean.TRUE.equals(schema.getExclusiveMaximum()));
+                if (schema.getExclusiveMinimumValue() != null) b.exclusiveMinValue(schema.getExclusiveMinimumValue().doubleValue());
+                if (schema.getExclusiveMaximumValue() != null) b.exclusiveMaxValue(schema.getExclusiveMaximumValue().doubleValue());
+                List<Double> values = enumNumbers(schema).stream().map(java.math.BigDecimal::doubleValue).toList();
+                if (!values.isEmpty()) b.enumValues(values.toArray(Double[]::new));
+                java.math.BigDecimal dflt = number(schema.getDefault());
+                if (dflt != null && fits(b.build(), dflt.doubleValue())) b.defaultValue(dflt.doubleValue());
                 yield b.build();
             }
-            case "boolean" -> ParamBuilder.booleanType();
+            case "boolean" -> schema.getDefault() instanceof Boolean dflt ? ParamBuilder.booleanType().defaultValue(dflt)
+                    : ParamBuilder.booleanType();
             case "array"   -> {
                 Schema<?> items = schema.getItems();
                 ParameterType itemType = items != null ? schemaToType(ctx, items) : ParamBuilder.stringType().build();
                 ParamBuilder.ArrayTypeBuilder b = ParamBuilder.arrayType(itemType);
                 if (schema.getMinItems() != null) b.minItems(schema.getMinItems());
                 if (schema.getMaxItems() != null) b.maxItems(schema.getMaxItems());
+                if (schema.getExtensions() != null
+                        && Boolean.TRUE.equals(schema.getExtensions().get(JsonSchemas.ACCEPT_SINGLE_EXTENSION)))
+                    b.acceptSingle();
                 yield b.build();
             }
             case "object"  -> {
@@ -602,21 +878,146 @@ public class OpenApiImporter {
                             .forEach((k, v) -> b.property(k, schemaToType(ctx, v)));
                 if (schema.getRequired() != null)
                     b.required(schema.getRequired().toArray(new String[0]));
-                if (Boolean.TRUE.equals(schema.getAdditionalProperties()))
-                    b.additionalProperties(true);
+                b.additionalProperties(additionalProperties(schema));
                 yield b.build();
             }
             default -> {  // string + unknown types
                 ParamBuilder.StringTypeBuilder b = ParamBuilder.stringType();
                 if (schema.getMinLength() != null) b.minLength(schema.getMinLength());
                 if (schema.getMaxLength() != null) b.maxLength(schema.getMaxLength());
-                if (schema.getPattern()   != null) b.pattern(schema.getPattern());
+                Map<String, Object> ext = schema.getExtensions() != null ? schema.getExtensions() : Map.of();
+                boolean notBlank = Boolean.TRUE.equals(ext.get(JsonSchemas.NOT_BLANK_EXTENSION));
+                if (notBlank) b.notBlank();
+                // the pattern that says "not blank" is the type's own only where it does not say so itself
+                if (schema.getPattern() != null && !(notBlank && JsonSchemas.NOT_BLANK_PATTERN.equals(schema.getPattern()))) {
+                    if (ext.get(JsonSchemas.PATTERN_DESCRIPTION_EXTENSION) instanceof String pd)
+                        b.pattern(schema.getPattern(), pd);
+                    else b.pattern(schema.getPattern());
+                }
                 if (format                != null) b.format(format);
-                if (schema.getEnum()      != null)
-                    b.enumValues(schema.getEnum().stream().filter(Objects::nonNull).map(Object::toString).toArray(String[]::new));
+                List<?> values = enumOf(schema, ext);
+                if (values != null)
+                    b.enumValues(values.stream().filter(Objects::nonNull).map(Object::toString).toArray(String[]::new));
+                if (values != null && !values.isEmpty()) {
+                    if (Boolean.TRUE.equals(ext.get(JsonSchemas.ENUM_CASE_INSENSITIVE_EXTENSION))) b.caseInsensitive();
+                    if (ext.get(JsonSchemas.ENUM_OPTIONAL_PREFIX_EXTENSION) instanceof String prefix && !prefix.isEmpty()) {
+                        // the prefix may only be left out: values without it are no part of the rule
+                        List<String> only = ext.get(JsonSchemas.ENUM_OPTIONAL_PREFIX_VALUES_EXTENSION) instanceof List<?> l
+                                ? l.stream().filter(v -> v instanceof String sv && values.contains(v) && sv.startsWith(prefix))
+                                        .map(String.class::cast).toList()
+                                : List.of();
+                        boolean anyPrefixed = values.stream().anyMatch(v -> v != null && v.toString().startsWith(prefix))
+                                || ext.get(JsonSchemas.ENUM_SYNONYMS_EXTENSION) instanceof Map<?, ?> syn
+                                        && syn.keySet().stream().anyMatch(k -> k instanceof String ks && ks.startsWith(prefix));
+                        if (anyPrefixed && only.isEmpty()) b.optionalPrefix(prefix);
+                        else if (anyPrefixed) b.optionalPrefix(prefix, only.toArray(String[]::new));
+                    }
+                    if (ext.get(JsonSchemas.ENUM_SYNONYMS_EXTENSION) instanceof Map<?, ?> synonyms)
+                        synonyms.forEach((k, v) -> {
+                            if (k instanceof String syn && v instanceof String canonical
+                                    && values.contains(canonical) && !values.contains(syn))
+                                b.synonym(syn, canonical);
+                        });
+                }
+                if (schema.getDefault() instanceof String dflt && fits(b.build(), dflt)) b.defaultValue(dflt);
                 yield b.build();
             }
         };
+    }
+
+    /**
+     * The {@code enum} of a string schema: its own, else, where it says it accepts other cases or synonyms, the
+     * canonical values of the first {@code anyOf} branch that has one, as uni-api writes such an enum
+     * ({@link JsonSchemas#ENUM_CASE_INSENSITIVE_EXTENSION}).
+     */
+    private static @Nullable List<?> enumOf(Schema<?> schema, Map<String, Object> ext) {
+        if (schema.getEnum() != null) return schema.getEnum();
+        if (schema.getAnyOf() == null || !(Boolean.TRUE.equals(ext.get(JsonSchemas.ENUM_CASE_INSENSITIVE_EXTENSION))
+                || ext.get(JsonSchemas.ENUM_SYNONYMS_EXTENSION) instanceof Map<?, ?>
+                || ext.get(JsonSchemas.ENUM_OPTIONAL_PREFIX_EXTENSION) instanceof String)) return null;
+        for (Schema<?> branch : schema.getAnyOf()) if (branch.getEnum() != null) return branch.getEnum();
+        return null;
+    }
+
+    /**
+     * An array that takes a single item too, as uni-api writes it: {@code anyOf: [array, item]} with
+     * {@link JsonSchemas#ACCEPT_SINGLE_EXTENSION}; null for any other schema.
+     */
+    private static @Nullable ParameterType acceptingSingle(Ctx ctx, Schema<?> schema) {
+        if (schema.getAnyOf() == null || schema.getExtensions() == null
+                || !Boolean.TRUE.equals(schema.getExtensions().get(JsonSchemas.ACCEPT_SINGLE_EXTENSION))) return null;
+        for (Schema<?> branch : schema.getAnyOf()) {
+            if (!"array".equals(typeOf(branch)) || branch.get$ref() != null) continue;
+            if (!(schemaToType(ctx, branch) instanceof ArrayType at)) continue;
+            ParamBuilder.ArrayTypeBuilder b = ParamBuilder.arrayType(at.items()).minItems(at.minItems()).acceptSingle();
+            if (at.maxItems() != null) b.maxItems(at.maxItems());
+            return b.build();
+        }
+        return null;
+    }
+
+    /**
+     * The empty schema, {@code {}} or one with only a description or title: any JSON value. A schema that
+     * says anything about its values (a type, a format, properties, a composition) is not.
+     */
+    private static boolean isAny(Schema<?> schema) {
+        return schema.get$ref() == null && schema.getType() == null && schema.getTypes() == null
+                && schema.getProperties() == null && schema.getItems() == null && schema.getAdditionalProperties() == null
+                && schema.getAllOf() == null && schema.getAnyOf() == null && schema.getOneOf() == null && schema.getNot() == null
+                && schema.getFormat() == null && schema.getEnum() == null && schema.getConst() == null
+                && schema.getPattern() == null && schema.getMinLength() == null && schema.getMaxLength() == null
+                && schema.getMinimum() == null && schema.getMaximum() == null
+                && schema.getMinItems() == null && schema.getMaxItems() == null
+                && schema.getRequired() == null && schema.getBooleanSchemaValue() == null;
+    }
+
+    /** A {@code default} that is a number; null for none or another value. */
+    private static java.math.@Nullable BigDecimal number(@Nullable Object value) {
+        if (!(value instanceof Number) && !(value instanceof String)) return null;
+        try {
+            return new java.math.BigDecimal(value.toString().trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether a spec's {@code default} is a valid value of the type: a published spec may say a default its own
+     * schema rejects, which the model does not allow; such a default is left out.
+     */
+    private static boolean fits(ParameterType type, Object value) {
+        return com.calpano.uniapi.validation.ArgumentValidator.checkValue(NO_TYPES, type, value, "default",
+                com.calpano.uniapi.validation.Validation.STRICT, false).isEmpty();
+    }
+
+    private static final ApiDefinition NO_TYPES = ModelBuilder.api("defaults", "0").build();
+
+    /** The numbers of a numeric schema's {@code enum}; entries that are not numbers are left out. */
+    private static List<java.math.BigDecimal> enumNumbers(Schema<?> schema) {
+        if (schema.getEnum() == null) return List.of();
+        List<java.math.BigDecimal> numbers = new ArrayList<>();
+        for (Object v : schema.getEnum()) {
+            if (v == null) continue;
+            try {
+                numbers.add(new java.math.BigDecimal(v.toString().trim()));
+            } catch (NumberFormatException notANumber) {
+                // not representable in the model
+            }
+        }
+        return numbers;
+    }
+
+    /**
+     * What a schema says of additional properties: {@code true} for {@code true} or a schema (the model
+     * cannot type them), {@code false} for {@code false}, {@code null} when it says nothing.
+     */
+    private static @Nullable Boolean additionalProperties(Schema<?> schema) {
+        Object ap = schema.getAdditionalProperties();
+        if (ap == null) return null;
+        if (ap instanceof Boolean b) return b;
+        // OpenAPI 3.1 parses a boolean schema as a Schema with only its boolean value
+        if (ap instanceof Schema<?> s && s.getBooleanSchemaValue() != null) return s.getBooleanSchemaValue();
+        return true;
     }
 
     /**
@@ -644,16 +1045,18 @@ public class OpenApiImporter {
             return schemaToType(ctx, schema.getAllOf().get(0));
         ParamBuilder.ObjectTypeBuilder b = ParamBuilder.objectType();
         Set<String> required = new LinkedHashSet<>();
-        boolean[] additional = {false};
+        Boolean additional = null;
         List<Schema<?>> parts = new ArrayList<>();
         collectAllOfParts(ctx, schema, parts, new HashSet<>());
         for (Schema<?> part : parts) {
             if (part.getProperties() != null) part.getProperties().forEach((k, v) -> b.property(k, schemaToType(ctx, v)));
             if (part.getRequired() != null) required.addAll(part.getRequired());
-            if (Boolean.TRUE.equals(part.getAdditionalProperties())) additional[0] = true;
+            // one part that allows them wins over one that forbids them: the merged type has all properties
+            Boolean says = additionalProperties(part);
+            if (says != null && !Boolean.TRUE.equals(additional)) additional = says;
         }
         if (!required.isEmpty()) b.required(required.toArray(new String[0]));
-        if (additional[0]) b.additionalProperties(true);
+        b.additionalProperties(additional);
         return b.build();
     }
 

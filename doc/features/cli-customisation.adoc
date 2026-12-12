@@ -1,0 +1,1022 @@
+= CLI customisation: how a result looks to a person
+:toc:
+:toclevels: 2
+
+Status: implemented in 2.1.0, 2026-12-11.
+
+uni-api 2.0.0 shows a result on the command line with one generic text view (see link:content-negotiation.adoc#cli[content negotiation]).
+That view is right for flat data and wrong for much else.
+This document designs how an API says what a person should see, without touching what programs get.
+
+[[evidence]]
+== What the first upgrades showed
+
+Eight projects moved from 1.1.0 to 2.0.0 on 2026-12-11.
+Five of them had to work around the text view:
+
+[cols="1,2,2"]
+|===
+|Project |Result |Workaround
+
+|adir, adir-render
+|records with a hand-written `toString()`: `graph complete, 1 of 1`
+|The executor overrides `execute(op, args, format)` and returns `toString()` when the format is `text`.
+
+|backcard
+|records with a hand-written `toString()` that prints columns and a count
+|The same override, returning a `Rendered`.
+
+|kbase-tool
+|nested JSON documents
+|A wrapping executor that returns pretty JSON for `text`.
+
+|shannon
+|`{count, scope, sessions: [...]}`
+|None yet: `list_sessions` prints `sessions` as one line of JSON, 30 sessions wide.
+
+|xweb
+|a nested `View`
+|None: `xweb view` prints `key` and a line of JSON per field.
+|===
+
+The workarounds share their faults:
+
+* Presentation sits in the executor, which should know nothing about who reads its result.
+* They test `format.name().equals("text")`, which each of them spells differently.
+* They ignore the audience: a terminal and a pipe get the same text, so `| sort` gets a header and a count line.
+* They break quietly. backcard wrapped its executor for exit codes and wrapped only the two-argument `execute`, so its override was never called.
+* The same text also answers REST `text/plain` and MCP `format=text`, where an operation declares `TEXT`; nobody meant that.
+
+[[today]]
+== The text view today
+
+`ResultRenderer` writes `TEXT` from the value and the declared type:
+
+* A string as it is, a scalar as its text, null as nothing.
+* An object as `key: value` lines, nested values as compact JSON.
+* An array of objects as a table: an aligned header and rows on a terminal, tab-separated rows without a header in a pipe.
+Columns are the declared properties of the item type, then any other key the data has.
+
+This stays the default: it is right for every flat result, and the CLI needs no help for those.
+
+[[goals]]
+== Goals
+
+* An author can say how a result looks to a person, declaratively, where a declaration can say it.
+* Where it cannot, the value says it, and the executor stays out of presentation.
+* The declaration is data: it survives the `ApiDefinition` JSON and the OpenAPI round trip, so a CLI built from an imported spec looks the same.
+* Terminal and pipe stay distinct: aligned and headed for a person, plain rows for `sort` and `cut`.
+* JSON, YAML, CSV and every other format stay what they are. `--json` is untouched.
+
+Not in scope: field selection (`gh --json name,status`), `--jq`, templates (`gh --template`), colour and paging.
+Each is its own feature; <<later>> sketches where they would fit.
+
+[[design]]
+== Design
+
+Two mechanisms, tried in this order, and then the generic view:
+
+. The value presents itself: it implements `TextPresentable`.
+. The result declares a `TextView`.
+. Otherwise, the generic view of <<today>>.
+
+An executor that returns a `Rendered` overrides all of these, as it does today.
+
+[[value]]
+=== A value that presents itself
+
+[source,java]
+----
+package com.calpano.uniapi.format;
+
+/** A result value that knows how a person should see it. */
+public interface TextPresentable {
+
+    /** The text view for this output: audience and charset; by default toText(output.audience()). */
+    default String toText(TextOutput output) {
+        return toText(output.audience());
+    }
+
+    /** The text view of this value; by default its {@code toString()}. */
+    default String toText(ResultRenderer.Audience audience) {
+        return toString();
+    }
+}
+----
+
+adir's and backcard's records already have the `toString()` they want shown, so they only add `implements TextPresentable`; the overrides of `execute` go.
+A record that prints a count line for a person and plain rows for a pipe overrides `toText` and looks at the audience.
+
+A view that draws decoration beyond ASCII (tree glyphs `▼ └─ ⏺`, arrows, an ellipsis `…`) overrides `toText(TextOutput)` and picks it by what the output can hold: `output.pick("▼ ", "v ")`, `output.canEncode('└')`, `output.isUnicode()`.
+`TextOutput` is a record of the `Audience` and the output's `Charset`: the CLI gives standard output's (US-ASCII under `LC_ALL=C`), REST, MCP and a runner on a `StringWriter` give UTF-8.
+The CLI refuses text that standard output's charset cannot hold where standard output is no terminal (`RESULT_FORMAT`, round 33); a view that picks its decoration so leaves that refusal to the data itself: `LC_ALL=C adir listDir -p T/dir | grep x.txt` on an all-ASCII directory comes through.
+uni-api's own views (tables, fields, `(none)`) draw only ASCII.
+An implementation of `toText(Audience)` alone compiles and works as before.
+Decided 2026-12-12 (round-34 feedback): adir's `listDir` drew `▼` under `LC_ALL=C` and was refused, exit 1, though the data was ASCII; a view was not told the charset.
+Rejected: the charset in `Audience`, an enum that projects compare and switch on, which a class with constants would break.
+
+This works for values the executor makes in-process.
+A value that crosses the wire, through `RemoteRestExecutor`, arrives as JSON and is shown by its `TextView`: that is the reason for the second mechanism.
+
+[[view]]
+=== A declared text view
+
+`OperationResult` gets one more component, `@Nullable TextView textView()`.
+Null means the generic view.
+
+[source,java]
+----
+public record TextView(Kind kind, @Nullable String path, List<String> columns) {
+    enum Kind { TABLE, FIELDS, JSON }
+
+    /** The array at path ("" for the result itself) as a table of these columns; all if none. */
+    static TextView table(String path, String... columns);
+    /** An object as key: value lines of these fields, in this order; all if none. */
+    static TextView fields(String... fields);
+    /** The whole value as JSON: for nested documents. */
+    static TextView json();
+}
+----
+
+A path names nested properties with dots: `result.items`.
+
+The builder:
+
+[source,java]
+----
+result(sessionList())
+    .textView(TextView.table("sessions", "pid", "name", "status", "version", "cwd"))
+    .build()
+
+result(objectType().additionalProperties(true).build())
+    .textView(TextView.json())                     // kbase-tool's documents, xweb's View
+    .build()
+----
+
+How each looks:
+
+[cols="1,2,2"]
+|===
+|View |Terminal |Pipe
+
+|`table(path, columns)`
+|The table at `path`, aligned, with a header.
+Above it the root's other scalar fields as `key: value` lines: `count: 30`, `scope: live and addressable`.
+|Only the rows, tab-separated, no header and no `key: value` lines: what `sort`, `cut` and `wc -l` expect.
+
+|`fields(names)`
+|`key: value` lines of these fields, aligned.
+|`key<TAB>value` lines.
+
+|`json()`
+|Pretty JSON.
+|Compact JSON, one line.
+|===
+
+`build()` checks a view against the result type, as it checks formats, with a message that names the operation:
+
+* `table`: `path` resolves to an array; each column is a property of its item type, unless that type allows additional properties.
+* `fields`: each name is a property of the result type, under the same exception.
+* A view on a binary or streaming result is an error.
+
+Where the value at run time does not fit, such as a table whose array is missing, the generic view shows it.
+
+[[scope]]
+=== Where a text view applies
+
+Everywhere uni-api renders `TEXT`: the CLI's default and `--format text`, REST when an operation declares `TEXT` and the client asks for `text/plain`, and MCP's `format=text`.
+It is one view of the value, not a CLI feature.
+Since most operations do not declare `TEXT`, in practice that is the CLI.
+
+[[storage]]
+=== In the JSON and in OpenAPI
+
+`textView` is written to the `ApiDefinition` JSON like any other component, and left out when null.
+JSON written by 2.0.0 reads as before.
+
+OpenAPI has no place for it.
+The exporter writes it as an extension on the response, which the importer reads back:
+
+[source,yaml]
+----
+responses:
+  "200":
+    x-uniapi-text-view:
+      kind: table
+      path: sessions
+      columns: [pid, name, status, version, cwd]
+    content:
+      application/json:
+        schema: ...
+----
+
+Other tools ignore it, as they ignore every `x-` key.
+
+[[migration]]
+== What the projects would change
+
+[cols="1,3"]
+|===
+|Project |Change
+
+|adir, adir-render, backcard
+|`Dtos` records implement `TextPresentable`; the `execute(op, args, format)` overrides go.
+
+|kbase-tool
+|`textView(json())` on its document results; the wrapping executor goes.
+
+|shannon
+|`table(...)` on `list_sessions`, `channel_list`, `channel_history`, `broadcast_message` and `channel_publish`; `fields(...)` where a few fields matter.
+
+|xweb
+|`textView(json())` on `view`.
+|===
+
+[[alternatives]]
+== Alternatives considered
+
+A text-view callback on the runner, `(operation, value, audience) -> String`::
+The most general hook, and the one that keeps presentation furthest from the executor.
+It is code, so it cannot be in the model, and every transport would need it passed in.
+`TextPresentable` covers the in-process case and `TextView` the rest, so it waits until a case needs it.
+
+Choose YAML or JSON whenever a value has nested objects::
+It would fix shannon and xweb without a declaration.
+It is also magic: output that changes shape when the data grows a nested field.
+An author should choose it.
+
+A per-operation default format for the CLI, `cliDefault(Formats.JSON)`::
+It would serve kbase-tool, but `json()` says the same more plainly, and keeps the pipe/terminal distinction.
+
+A YAML view::
+Shorter and easier to read for nested documents, but it is not what the same person gets with `--json`.
+Left out on 2026-12-11; easy to add as a fourth kind.
+
+[[later]]
+== Later
+
+These fit on top of this design without changing it:
+
+* `--json name,status`: field selection, as `gh` does, after rendering JSON.
+* `--columns pid,name`: the caller overrides a table's columns for one call.
+* Colour on a terminal, for status-like enum columns.
+
+[[commands]]
+== Commands, options and errors
+
+The view is not the only thing a person reads; the help and the usage errors are the other half.
+Downstream feedback on 2.1.0 before its release led to these changes, all in `UniApiCliRunner`:
+
+* *Exit codes in help.* A command's help lists only the exit codes it can produce: its operation's and the API's errors; of the standard ones `BAD_ARGUMENT` and `INTERNAL_ERROR`, `RESULT_FORMAT` when the operation has a result, `UNREACHABLE` and `BAD_RESPONSE` when the executor is a `RemoteRestExecutor`.
+The root lists the union over its commands, and `UNKNOWN_OPERATION`, which only the root raises.
+See link:api-wide-errors.adoc#consumers[API-wide errors].
+* *Required options are marked.* The usage line shows a required option or positional without brackets, `shop grant --user=<text> [--quantity=<int>]`, and the option list puts `*` before it.
+A missing one is still reported by the validator, with every other violation: `Error [BAD_ARGUMENT]: --user: is required`.
+* *Usage errors are `BAD_ARGUMENT`.* An unknown option, a missing option value or a surplus argument prints `Error [BAD_ARGUMENT]: <picocli's message>` and `Try '<cmd> --help' for more information.`, and exits with the resolved exit code of `BAD_ARGUMENT`, so that an API that declares it with exit code 64 gets 64 here too.
+An unknown command is `Error [UNKNOWN_OPERATION]: Unknown command 'grnat'; did you mean grant?` (since round 4 `Unknown operation "grnat"; did you mean grant?`, the wording of every transport).
+Before, picocli printed the full usage and always exited 2.
+* *An array is one JSON argument.* A single parameter of array type is labelled `<json>`, as an object is, not `<item...>`: it takes one argument, a JSON array.
+A `ListParam`, which repeats the option, keeps its item label.
+`anyType()` is `<json>` too.
+* *API-wide parameters* (`api(..).param(..)`, see the README) appear as options of every command that does not leave them out with `withoutParam(name)`.
+
+The second round of feedback led to these, also in `UniApiCliRunner`:
+
+* *An unknown option comes with the other violations.*
+`adir findFiles --root X --pattern Invoice` printed only `--query: is required`: picocli reports a missing required option before an unknown one, and the runner handed only the matched arguments to the validator.
+Now the arguments picocli could not match join the validator's violations in one `BAD_ARGUMENT`, worded as MCP words an unknown argument:
++
+----
+Error [BAD_ARGUMENT]: 2 invalid arguments:
+--query: is required
+--pattern: is not a parameter of findFiles; the options are --root, --query
+Try 'adir findFiles --help' for more information.
+----
++
+The value after an unknown option is taken as its value, not reported as another unknown option (before: `Unknown options: '--pattern', 'Invoice'`); a surplus argument is `"b": is not expected; check takes only <name>`.
+A similar option is suggested: `did you mean --root?`.
+Unknown options are reported in every validation mode, OFF included, as picocli did.
+* *An executor's `BAD_ARGUMENT` looks like the validator's.*
+The violations of `ExecutionOutcome.badArgument(parameter, message)`, and those a server sends to a `RemoteRestExecutor`, name the option or positional (`--to: …`, `<name>: …`), and every `BAD_ARGUMENT`, whoever raised it, is followed by `Try '<cmd> --help'`.
+* *A parameter named `json` or `format`.*
+An operation's parameter keeps its name; the output options move aside: `--output-format` (as before) and now `--output-json`, whose help says `--json is this command's parameter json`.
+Before, a parameter `json` silently removed the `--json` output flag, and `kbt set … -j 42 --dryRun --json` failed with picocli's `Missing required parameter for option '--json'`; that message now ends `; here --json is the parameter json, for JSON output use --output-json`.
+* *Help shows what a value may be.*
+Below an option's description, one line says what validation checks: `1 to 100.`, `At least 1.`, `One of basic, pro (any case); also professional for pro.`, `3 to 20 characters; not blank; must be three lower-case letters.` (the pattern's description, else `matching <regex>`), `format date`, and for a list item constraints, its size, and `several: repeat the option, or separate them with commas` (round 8; it said `with ,`) where it splits.
+An enum's values stay in the label, `<basic|pro>`, too.
+* *A boolean option is a switch.*
+A single parameter of `booleanType()` has arity 0..1: `--dry` means true, `--dry false`, `--dry=false` and `--dry=TRUE` say what they say, and a following argument that is not `true` or `false` is not taken as its value (`--dry file.txt`).
+The executor gets the text `"true"` or `"false"` as before; anything else (`--dry=yes`) is `BAD_ARGUMENT`.
+A `flag(..)` stayed a switch without a value; round 3 gave it the same arity.
+* *Suggestions only for similar names.*
+An unknown command is suggested a command that differs in case, starts with what was typed (three characters or more), or is a few edits away (one for up to four characters, two up to eight, three beyond; a swap counts as one).
+Tightened in round 3, see below.
+`nosuchcmd` gets no suggestion; before, picocli offered `matchCounts, matchArchive, gitRepos`.
+* *Lists that split.*
+`list(..).split(",")` makes `--status open,done` the same as `--status open --status done`; see link:argument-validation.adoc#feedback-2[argument validation].
+* *Errors only a client raises* (`IExecutor.clientErrors()`, see link:api-wide-errors.adoc#client-errors[API-wide errors]) are listed among the exit codes; those it `replacedErrors()` are not.
+
+The third round of feedback led to these:
+
+* *A list option needs a value.*
+A `ListParam` option had arity `0..*`: a bare `--status` ran the command unfiltered, a bare required `--ids` passed as `[]`, and the usage line showed `--ids[=<text>...]`.
+Each occurrence now needs at least one value (arity `1..*`): a bare `--status`, also one followed by another option, is `Error [BAD_ARGUMENT]: --status: needs a value` (rule `missingValue`), and the usage line says `--ids=<text>...`.
+Round 7 made it exactly one value per occurrence (see <<decisions>>).
+* *picocli's own messages in the validator's words.*
+An option without its value, `Missing required parameter for option '--value' (<text>)` or `Expected parameter for option '--status' but found '--focus'`, is `--value: needs a value`; a boolean option or flag with another value is `--dry: must be true or false, got "yes"`.
+* *Help wording.*
+A count of 1 is singular (`at least 1 item`, `at most 1 character`).
+A list's constraints say which apply to each item and which to the list: `Each item not blank; at least 1 item.`, `Each item one of open, done, closed (any case), also finished for done; several: repeat the option, or separate them with commas.` (round 8; it said `with ,.`).
+* *Readable labels.*
+A split list of enum values is labelled by its name, `--status=<status>[,<status>...]`, not `<open|done|closed>[,<open|done|closed>...]`; an enum whose values do not make a label (a space, `|`, `,`, brackets, an empty value: `<pinned|not pinned>`) is labelled by the parameter's name too, `--pin=<pin>`.
+The values stay in the constraints line and in shell completion.
+* *Tighter suggestions, shared with the other transports.*
+`Suggestions.similar` decides for the CLI (commands and options) and the validator (`unknown` on REST and MCP): a different case, a prefix of three characters or more, one edit, two edits from six characters with the same first letter, three from ten with the same first letter.
+`--bogus` no longer suggests `--focus`; `--pth` still finds `--path`, `--statsu` `--status`, `findfiles` `findFiles`, `isues` `issues`.
+The suggestion comes before the list, as in the validator: `--pth: is not a parameter of listDir; did you mean --path? the options are --path, --depth`.
+* *A flag takes true or false.*
+`flag(..)` has arity `0..1` as a single `booleanType()` has: `--dryRun`, `--dryRun=true`, `--dryRun false` and `--dryRun=FALSE`; the executor gets `Boolean.TRUE` or `Boolean.FALSE`, as from a JSON body or MCP, where `{"dryRun": false}` was always accepted.
+The usage line shows `[--dryRun[=<bool>]]`, as for a `booleanType()` option.
+* *Several parameters in one message.*
+`ExecutionOutcome.badArgument(List.of("other", "rev", "model"), "Compare with one of {parameters}")` prints `Compare with one of --other, --rev or --model`; see link:argument-validation.adoc#feedback-3[argument validation].
+
+The fourth round of feedback led to these:
+
+* *One wording for an unknown operation.*
+`Unknown operation "vew"; did you mean view?` on the CLI, at REST's `POST /api/operations/vew` and for MCP's `tools/call` (`Suggestions.unknownOperation`); before, `Unknown command 'vew'`, `Operation not found: vew` and `Unknown tool: vew`.
+* *"Did you mean" for enum values*, on the CLI as on the other transports: `--layout: must be one of grid, list, table; got "gird"; did you mean grid?`; see link:argument-validation.adoc#feedback-4[argument validation].
+* *A list item without an index.*
+`--pinned bogus` is `--pinned: must be one of …; got "bogus"` (was `--pinned[0]:`), and `--status open --status bogus` is `--status: …; got "bogus"` (was `--status[1]:`): the caller wrote no array, and the value tells several apart.
+* *Long enums are labelled by name.*
+An enum of more than eight values, or whose values joined with `|` are longer than 30 characters, is labelled `<name>`; the constraints line lists the values.
+* *The help does not repeat what the label says.*
+Where the label lists the enum values (`--plan=<basic|pro>`), the constraints line says only how else they may be spelt: `In any case; also professional for pro.` (was `One of basic, pro (any case); also professional for pro.`).
+Many synonyms are summarized, `Also finished for done, complete for done, closed for done and 3 other spellings.`; an optional prefix reads `With or without @.`.
+* *Defaults and exclusive bounds in the help.*
+`Default: grid.` ends the constraints line (a list's items joined with `, `); exclusive bounds read `More than 0.`, `More than 0 and less than 1.`.
+* *A required list in the usage line once.*
+picocli writes a required option that repeats as `-i=<text>... [-i=<text>...]...`; the usage line now shows `-i=<text>...`, whose `...` already says it repeats.
+* *No suggestion list that only repeats the suggestion.*
+Where every option is suggested, `--al: is not a parameter of purge; did you mean --all?` ends there (was `…; the options are --all`); also on REST and MCP.
+* *Labels are not wrapped.*
+The option column is as wide as the widest option with its label, up to 40 characters, so that picocli no longer breaks `--prio=<prio>[,<prio>...]` into `--prio=<prio>[,` and `<prio>...]`; a wider one gets a line of its own.
+
+[[hints]]
+=== Hints for surplus words
+
+A word no option or positional takes is `"x": is not expected; …`.
+Agents run the `did you mean …?` they are given, writes among them, so a hint is given only where it cannot be wrong; a missing hint is accepted (see <<decisions>>, round 13 to 19).
+A hint that names an option for a stray word must be provably right; otherwise it names no option (round 17).
+A hint or note that following leads into a wrong write is removed, not patched (round 22: the note after a free-text value).
+Since round 22 these are all the hints a surplus word can get:
+
+[cols="2,3,2"]
+|===
+|Where |Hint |Example
+
+|Right after a list option's value
+|`to give several, repeat the option: --hideTypes java --hideTypes adoc`; none where the option is given twice already, a word repeats a value given, a required option is missing, or a word looks like an option (see below)
+|`searchItems … -H java adoc`
+
+|Right after a free-text option's value (text without an enum), the words up to the next option
+|None, and no other hint on the line: `"for": is not expected; send_message takes no positional arguments` (round 22; the note of rounds 17 to 21 is removed)
+|`send_message --target bob --text thanks for`
+
+|Right after an enum option's value, a list's (its last item, where it splits) too, where the words make one of its values, or a synonym, in any case where the enum allows it
+|`a value with spaces must be quoted as one word: --pinned 'not pinned'`
+|`issues --pinned not pinned`, `--pinned Not Pinned`, `--pinned any,not pinned`
+
+|Right after a switch, the runner's `--json` (`--output-json`) too, a yes or a no
+|The form the word meant (round 23): after a no, `--delete is a switch; give --delete=false, or leave it out` (`give --color=false` alone for a switch on by default); after a yes, `give --delete`. `--delete=no` and `--json=yes` are told the same after `must be true or false, got "no"`; a word that is neither, `--delete=maybe`, both forms
+|`set … --delete no`, `issues --json off`, `send_message … --force yes`
+
+|The words go to the missing required options
+|The line, `did you mean --id nosuch?` for one word, the whole command line for several
+|`issue nosuch -r D`, `findFiles T Invoice`
+
+|One word, nothing missing
+|The operation's only option; the one enum option not given that has the word as a value (`--state done`); `--format json`; an option's name (`--limit <int>`), which cannot run as it is; one more value of the one list option given once, where no option left off could take the word
+|`files docs`, `counts done`, `issues json`, `issues limit`
+|===
+
+The line is told only where all of these hold:
+
+. Every surplus word goes to a required option that is missing, one word each, in the order the options are declared, and every missing one gets a word: the whole line is determined.
+. No option that is not on the command line could take any of the words, whatever its kind: an optional text option, a defaulted number or enum, a switch, a list, an option of the API's, the runner's `--format`.
+No word is a format, `true` or `false`, an option's name, `name=value`, or a beginning, misspelling or abbreviation of an option's or a switch's name, or near a value of an enum option not given.
+. No word follows the value of a free-text option directly (then no hint at all).
+. No `--` is typed, no option is unknown, and the command takes no positionals.
+
+An optional text option takes any word, so an operation that has one not on the command line gets no line hint.
+Give such an option a `pattern` where its values have a shape, and a word that does not match it no longer counts as one it could take:
+
+[source,java]
+----
+single("channel", stringType().pattern("^[a-z0-9][a-z0-9_-]*$", "a channel name").build())
+----
+
+An unknown option gets a `did you mean` of an option only where it is similar to one by name (`--josn` → `--json`), or where it is one letter and can mean only that option (rounds 17 and 18):
+
+* the other case of the operation's short alias, where that option is not given and takes the value, and no other option of the operation whose name starts with that letter, in any case, is not given and takes it too (round 26): `findFiles -N 5` → `-n (--limit)`, xweb's `completePath -Q src` → `-q (--query)`; kbt's `set … -P /data/x` has none, as `--pointer` takes `/data/x` as well as `--path`;
+* else the one option whose name starts with the letter, in any case, counting only the options not given that take the value: a bare `-x` (no value after it) only a switch, `-x v` only an option whose type takes `v`, a switch too where `v` is a yes or a no (`yes`, `no`, `on`, `off`, `true`, `false`, `1`, `0` and the like), a list that splits each of its items: `token -t maps -c mighty-maps` → `--client`, `issues -s open` → `--status` (`--sort` takes no `open`), `issues -s done,open` → `--status`, `send_message --text hi -t bob` → `--target`; `send_message … -f yes` has none (`--from_name` and `--force` take it);
+* a one-letter option's name is shown with its alias, as the other case is: `search -Q x` → `-q (--q)`;
+* never a switch that is on by default (`view -d` is not `--dotFolders`), nothing for a bare `-x` where a switch with that letter is given (`set … -d --dryRun=false` is not `--delete`), and nothing where another operation of the API has the letter, in either case, as the short alias of an option of another name (`-d` is `--deep` and `--depth` elsewhere in xweb).
+For the other case of a short alias (the first rule), such an alias counts in the case typed, and in the other case only where this operation has its option too (round 27): adir's `findFiles -N 5` is `-n (--limit)`, although `-n` is `--note` in other commands, which `findFiles` has not; `findFiles -N 5` where another command has `-N` itself is no hint.
+Rounds 20 to 26 gave `setColor -C red` and `setLayout -L grid` no hint because `-c` is `--call` in `cancel` and `-l` `--lines` in `log`; since round 27 that holds only where the command has `--call` (`--lines`) too: the real xweb's API-wide `--call` still blocks `setColor -C red` (round 26), and `setLayout -L grid` is told `-l (--layout)` where no other option of `setLayout` takes `grid`.
+
+A one-letter unknown option gets no similar-name suggestion besides (`-Q` was `--q` by similarity).
+A word such as `-depth`, where `-d` is a short option, which picocli reads as `-d` with the value `epth`, is `-depth: did you mean --depth?` where it spells an option's name after its dash.
+Since round 20 also where picocli's reading cannot be meant, because the short option does not take the rest, and the rest is similar to an option's name as `--lim` would be: `search -lim 5`, where `-l` is the number `--limit`, is `-lim: did you mean --limit?`; `setColor … -dee`, where `-d` is the switch `--deep`, `-dee: did you mean --deep?`, and with no similar name `-dxx: is not a parameter of setColor; …` (it was told `-ee`, the rest of the cluster).
+What picocli takes as the option's value, `-d2`, `-ifoo`, is as before.
+An unknown option of the root or a group is worded as a command's: `cardui -v` is `-v: is not a parameter of cardui; the options are --help, --version` (was `Unknown option "-v"`).
+A whole command line passed as one word, `bcard "issues -r"`, is `Unknown operation "issues -r"; the command and its options are separate words: bcard issues -r` where its first word is a command, else `Unknown operation "…"` alone; it is not told a similar name (`did you mean issues?` dropped the options; round 22).
+
+An unknown option with two dashes before one letter that is the short alias of an option of the command, `listDir --p T` where `-p` is `--path`, is `--p: is not a parameter of listDir; did you mean -p (--path)? …`, where that option is not given and takes the value, and `--path: is required` is left out (round 23; it was told `the only option is --path` and `--path: is required`).
+
+An option and its value typed as one word, `bcard issues "--status open"`, is `--status open: the option and its value are separate words: --status open`, where the option is the command's, not given, no switch, and takes the rest (round 23; it was `--status open: is not a parameter of issues`); `"--status bogus"` is told as before.
+
+`usageError(command, word, knownOptions, switches)` for a yes or a no that the runner's command line has once, right after one of `switches`, is `"yes": is not expected; --write is a switch; give --write` (a no: `leave it out`, as the handler takes no `--write=false`); other words as before (round 23).
+A handler that runs before `run`, without its words, passes them: `usageError(command, word, knownOptions, switches, words)` (round 24).
+
+`UniApiCliRunner.looksLikeOption(word)` tells a handler which of its words are meant as options, to give to `usageError`: `-x`, `--port`, `--port=80` and a word that starts with a typographic dash (U+2010 to U+2015, U+2212: `–-port`, `—w`), not `-`, `--`, a negative number (`-1`, `-.5`) or a word that starts with one (`-10,0,100,100`), as the CLI tells them for an operation.
+Decided 2026-12-12 (round-34 feedback): bcard, cardui, shannon and kbt each wrote their own, and a typographic dash was taken for a value.
+
+An unknown option that is an option's name with a number joined to it, `--h2` where `--h` takes a number, is `did you mean --h 2?`, where `--h` is not given, takes the number, no value follows `--h2`, and no other option is so spelt; the `--h: is required` it would also get is left out (round 21; xweb's `place … --h2` was told nothing else).
+
+The one required option that is missing is not suggested for an unknown option (round 18; rounds 9 to 17 did): `keysUnbind -r T -w widget:tree -k Ctrl+A` is `-k: is not a parameter of keysUnbind; the options are …` and `--action: is required`.
+
+A word right after a free-text option's value gets no hint, and the line no other (round 22).
+Rounds 17 to 21 told it `a value with spaces must be quoted as one word`, which named no option, but read as "quote the words into the option before them"; agents did, and wrote wrong data or got `NOT_FOUND`: bcard's `set -i X -k prio B` (`-v B` meant) wrote the key `prio B`, adir's `reviewMark -r T -c a.txt ok` (`-o ok` meant) recorded a verdict on the file `a.txt ok`, backstart-mock's `checkout -t demo random 0.5` (`--outcome random` meant) and adir's `findFiles -r T a` (`--query` missing) searched the tenant and root they named.
+Now such a word is `"B": is not expected; set takes no positional arguments`, naming no option: the word may be the rest of the value, or meant for another option, and rounds 16 and 17 found the option hints there wrong (`send_message --target bob --text hi now` → `--priority now`, "hi now" meant).
+`reviewMark -r T -c a.txt ok` (`-o ok` meant) and kbt's `search -q Alice node` (`--kind node` meant) get no hint either; a missing hint is cosmetic. `findFiles -r T a` is `"a": is not expected; …` and `--query: is required` (`--root` is free text).
+
+[[help-version]]
+==== `-h` and `-V` with other words
+
+`-h` and `-V` are the runner's on every command, and they do nothing else; a command line that has them with words meant for the command ended in exit 0 without doing what was typed.
+Since round 20 one check decides, before picocli parses anything, the same on the root, a group, an operation, `help <command>` and an extra command, with or without a handler (which is not called where the check refuses):
+
+. *Every spelling is a help or version word.*
+`-h`, `--help`, `-V`, `--version`; `-h=x`, `--help=x`, `-V=x`, `--version=x`; and a cluster of short options in which picocli reads `h` or `V`: `-hq`, `-Vo`, `-hV`, `-h2`, `-hfoo`, `-V2`, and `-dh` where `-d` is a switch.
+A cluster, and a word with `=`, is help or the version with other words.
+A word after a typed `--` is a value; so is the word right after an option that takes a value, which is `--q: needs a value` (`search -q -h` and `search -q -V` alike).
+. *Alone, it is answered.*
+`-h` or `--help` alone after the command is its help; `-V` or `--version` alone is the version, exit 0.
+. *`-h` last, or right before another option, is help.*
+`search -q ana -h` and `search -q ana -h -l 3` are help, exit 0: the habit of asking for help on a command half typed.
+Not where it is clustered or has `=`.
+. *`-h <command>` on the root or a group is that command's help*, as `help <command>` is: `adir -h listDir`, `kbt -h search`, `xweb registered -h list` (they printed the root's help); `-h nosuch` is `UNKNOWN_OPERATION`, `-h search x` is `"x": is not expected; help takes the name of a command only: kbt help search`.
+. *Anything else is `BAD_ARGUMENT`*: `-h shows help and takes no other words: kbt search -h` (naming the command whose help it is, also from the root: `--help=false listDir -p T` names `adir listDir --help`), or `-V shows the version and takes no other words: adir -V`, and the `Try` line, which names the command the message names (`Try 'adir listDir --help'`; round 21, it was the root's).
+`help <command>` takes no other word, options included: `help search -q x` is `"-q": is not expected; help takes the name of a command only: kbt help search`; so is `-h <command>` with options after it, `-h listDir -p T` (round 21; it was `-h shows help and takes no other words`).
+
+Round 21 added:
+
+* *Help asked for twice is help.* `-h -h`, `--help --help`, `-h --help` and `-h --` (a `--` that ends the line) are help, exit 0, on the root, a group, a command, after `help` and in `helpOrVersionMisuse`; they were `-h shows help and takes no other words`.
+* *`help -h <command>`* and `help --help <command>` are that command's help, as `help <command>`; `help -h` alone is the root's help, as before (it printed the root's help with a command named).
+* *`-help`*, one word with one dash, is `-help: did you mean --help?`, as `-version` is told `--version`, where `--help` in its place would be help (`-help`, `search -q x -help`, `-help search`); else the misuse as before (`search -help foo`).
+* *A trailing `-h` wins.* `-h` (or `--help`) last, or right before another option, is the command's help whatever else is wrong on the line: `findFiles --wait=no -h`, `--limit=abc -h` and `--bogus -h` are all help, exit 0. picocli printed help for the last two but `--wait: must be true or false` for the first, since it converts a switch's value while it parses; the runner now prints the help before picocli parses.
+The word right after an option that takes a value is still that value's place (`search -q -h` is `--q: needs a value; …`), and a cluster or a word after `-h` is still a misuse.
+* *`-v` for `-V`.* `-v` alone after the root, a group or a command, where no option of the API is `v` (by name or short alias, in any operation), is told `did you mean -V (--version)?`: `app -v`, `app cards -v` for an API without a `-v`; nothing where any other word is on the line or the API has a `-v` (bcard's `set -v` is `--value`; the real cardui's `layout -v` is `--view`, so `cardui -v` and `cardui cards -v` get no hint; round 22 corrected this example).
+
+The hints of rounds 17 to 19 stay, for the plain forms and a value after `=`, never for a cluster or a yes or a no after `=`:
+where the command has `-v`, that option is not given, and it takes the word after `-V` (or is a switch and no word follows), `; did you mean -v (--value)?`;
+where the command has `-H`, `; did you mean -H (--hideTypes)?` only where that option is not given, takes the word, and no other option not given takes it, nor a positional or the runner's `--format`.
+On the real adir every command with `-H` has the free-text `--search`, which takes any word: `itemAbout -r T -i X -h java` and `searchItems -r T -q x -h java` are told no option; `searchItems -r T -q x -s y -h java`, with `--search` given, is told `-H`; `searchItems -r T -q x -s y -h 20` is not (`--limit` takes 20).
+Round 21 replaced the examples of round 19 (`itemAbout … -h java` told `-H`), which did not hold on the real adir.
+No message suggests `--help=false` or `--version=false`, which are refused themselves; `-h=true` is worded as `--help=true` is.
+An unknown option similar to `--help` or `--version` (`--hlp`, `--versio`, `--versions`) is told it only where it is the only word after the command's path and has no `=value` (round 27): kbt's `search -p KB -q alice --versions a=1` was told `did you mean --version?`, which refuses other words.
+
+Where the command has an option named `h` (`V`), `-h` with other words is an error: `-h is help here; the option h is --h: --h 4` with a value after it, or attached (`-h2`, `-h=2`: `--h 2`), else `-h shows help and takes no other words: xweb place -h; the option h is --h <number>`.
+
+An application that parses an extra command itself before it calls `run`, as adir, kbt, xweb, backstart-mock, shannon, cardui and bcard do with `serve` or `mcp`, asks the runner:
+
+[source,java]
+----
+// in main, before the application's own parsing of serve's words
+runner.helpOrVersionMisuse("serve", rest).ifPresent(System::exit);
+----
+
+`helpOrVersionMisuse(command, args)` prints the error as the CLI does and returns `BAD_ARGUMENT`'s exit code, or is empty where help or the version is not misused (no such word, `serve -h`, `serve --port 1 -h`, `serve -V`); `command` is an operation, a group's path (`"registered list"`), an extra command, or null for the root.
+For the root it applies `help -h <command>` as `run` does: `helpOrVersionMisuse(null, List.of("help", "-h", "layout"))` is empty (round 22; it refused what `run` answers with layout's help).
+A handler given to `extraCommand(name, description, handler)` need not call it: `run` does before it calls the handler.
+
+`version(Supplier<String>)` sets what `-V` prints, on the root, every group and command, and every extra command; by default the API's name and version (`xweb 1`).
+The supplier is asked once a run; lines may be separated by `\n`.
+MCP's `serverInfo.version` is the API's version and does not use it: the MCP servers are built without the runner (round 20 left it so).
+
+[source,java]
+----
+runner.version(() -> "xweb " + MyApp.VERSION + " (build " + MyApp.BUILD + ")");
+----
+
+[[attached-values]]
+==== A value that starts with `-`
+
+A word of its own that looks like an option is never taken as the value of the option before it (round 7): `--query -n` is `--query: needs a value; to give "-n" as its value, write --query=-n`, the hint only where `-n` is no option of the command and like none (`--status --limt 3` is told `--limt`, not `--status=--limt`).
+A value attached to its option is the value, whatever it starts with: `--query=-n`, `--value=-x`, `--text=-V`, `-q-n` and `-q=-n` for a short option that takes a value, and a list's `--where=-a` (round 20; picocli refused them as `--query: needs a value`).
+
+Round 21:
+
+* The runner's `--format` takes an attached value as every option does: `--format=-text` is `--format: must be one of json, text; got "-text"` (was `--format: needs a value; … write --format=-text`, what was typed).
+`--format -text`, a word of its own, is `--format: needs a value` alone (round 22; `-text: is not a parameter …` was reported besides); `--format -json` adds `; did you mean --json?` on the same terms as `--format=-json`.
+No `did you mean text?` for a value with a dash, where `--text` may be meant as well; `--format=-json` is told `did you mean --json?`, which gives JSON whichever was meant, only where `--json` is the runner's (not an operation's parameter `json`) and not given.
+* The `write --x=-v` hint is given only where it is provably right: the option takes the word (`--limit -n` and `--format -text` get none; `--limit=-n` and `--format=-text` would fail again), and the form is not what was typed.
+Where it is given, the word is not reported as an unknown option besides: `--viewBox -v` is `--viewBox: needs a value; to give "-v" as its value, write --viewBox=-v`, one line (was a second one, `-v: is not a parameter of …`).
+`-v` counts as like no option here although it is near `-V`: the version takes no other words, so it is not meant on a line with other words.
+* `--text -V`, `--text -h` (a help or version word right after an option that needs a value) is `--text: needs a value; to give "-V" as its value, write --text=-V`, where the option takes it.
+* A word of its own that starts with a negative number is a value, as `-1` always was: `--viewBox -10,0,100,100`, `--viewBox -.5,1` (they were `needs a value` with a hint and `-10,0,100,100: is not a parameter …`), unless the command has it as an option.
+
+[[decisions]]
+== Decisions
+
+Taken 2026-12-11.
+
+. *A table shows the result's other scalar fields above it on a terminal*, as `key: value` lines; a pipe gets only the rows.
+. *Nested documents use `json()`*; there is no YAML view.
+. *Released as 2.1.0*: the change is additive.
+. *Help lists only the exit codes a command can produce; the root lists their union.*
+Decided 2026-12-11 (from downstream feedback).
+. *Required options are marked in the usage line and the option list.*
+Decided 2026-12-11 (from downstream feedback).
+. *picocli's usage errors take the `BAD_ARGUMENT` path with its resolved exit code; an unknown command is `UNKNOWN_OPERATION`.*
+Decided 2026-12-11 (from downstream feedback).
+. *A single array-typed parameter is labelled `<json>`.*
+Decided 2026-12-11 (from downstream feedback).
+. *Unknown options and arguments are reported with the validator's violations, in one `BAD_ARGUMENT`, as `--x: is not a parameter of <cmd>; the options are …`.*
+Decided 2026-12-11 (round-2 feedback).
+. *An executor's `BAD_ARGUMENT` names options as the validator's does, and every `BAD_ARGUMENT` gets the `Try … --help` line.*
+Decided 2026-12-11 (round-2 feedback).
+. *A parameter named `json` keeps `--json`; the output flag is then `--output-json`, and the help and the "missing parameter" message say so.*
+Decided 2026-12-11 (round-2 feedback).
+Rejected: renaming the parameter's option, which would break every script that calls `kbt put --json '{…}'`; and a build error, since the name is reasonable for a parameter that carries JSON.
+. *Help lists the constraints of each option on a line of its own.*
+Decided 2026-12-11 (round-2 feedback).
+. *A single `booleanType()` parameter is an option of arity 0..1; bare means true.*
+Decided 2026-12-11 (round-2 feedback).
+. *Suggestions for an unknown command or option only above a similarity threshold; the value of an unknown option is not called an option.*
+Decided 2026-12-11 (round-2 feedback).
+. *A list option needs a value in each occurrence (arity `1..*`); a bare one is `--x: needs a value`.*
+Decided 2026-12-11 (round-3 feedback).
+Rejected: keeping `0..*` and checking for an empty list, which could not tell `--status` from no `--status` and kept the misleading `[=<text>...]` in the usage line.
+. *picocli's messages about one option are given in the validator's words; counts of 1 are singular; list constraints separate the items from the list; labels that would not read as one word are the parameter's name.*
+Decided 2026-12-11 (round-3 feedback).
+. *Suggestions need two edits only from six characters with the same first letter; one similarity function for the CLI and the validator.*
+Decided 2026-12-11 (round-3 feedback).
+. *`flag(..)` takes an optional `true` or `false`, as a single `booleanType()` does.*
+Decided 2026-12-11 (round-3 feedback).
+The usage line shows `[--dryRun[=<bool>]]`: picocli has no way to show an optional value without a label.
+. *An unknown operation is worded the same on the CLI, REST and MCP; enum values get "did you mean" too.*
+Decided 2026-12-11 (round-4 feedback).
+. *A list item that came as text is reported without an index; its value is in the message.*
+Decided 2026-12-11 (round-4 feedback).
+Rejected: naming the item by its value before the message (`--status "bogus": …`), which says the value twice, since every item message ends `got "bogus"`.
+. *Enums of more than 8 values or 30 characters are labelled by name; a label with the values is not repeated in the constraints line; more than 4 synonyms are summarized.*
+Decided 2026-12-11 (round-4 feedback).
+. *Help shows defaults (`Default: …`) and exclusive bounds; a required repeating option shows once in the usage line; the option column fits labels up to 40 characters.*
+Decided 2026-12-11 (round-4 feedback).
+. *Where the suggestion names every option, the list of options is left out.*
+Decided 2026-12-11 (round-4 feedback).
+. *picocli's @-files are off.*
+Decided 2026-12-11 (round-5 feedback): the CLI no longer reads an argument `@name` from the file `name`.
+With a file `red` containing `@blue` in the working directory, `xweb setColor -c @red` used `@blue` and exited 0, and `@@red` became `@red`: the CLI accepted what REST and MCP reject, and a file in the working directory changed what a command did.
+`UniApiCliRunner.expandAtFiles(true)` turns it on for an API that wants it (one whose values never start with `@`).
+Rejected: keeping it on and documenting it, which leaves every API with `@` values, such as xweb's colours, open to it.
+. *`--format` errors in the words of an enum.*
+Decided 2026-12-11 (round-5 feedback): `--format: must be one of json, yaml, text; got "jsn"; did you mean json?`, `BAD_ARGUMENT` with the `Try … --help` line, also for `--output-format`; MCP's `format` argument the same, `format: must be one of json, yaml; got "jsn"; did you mean json?`, as a `BAD_ARGUMENT` (`Enums.oneOf`).
+Before: `Unknown format 'jsn'; choose one of: …`, and on MCP without a code.
+. *A repeated unknown option is reported once; the options are listed once.*
+Decided 2026-12-11 (round-5 feedback): `--bogus 1 --bogus 2` is one violation; with several unknown options only the first lists the options, the others keep their suggestion (`ArgumentValidator.unknownMessage(.., list)`). REST and MCP list the parameters once per error in the same way.
+. *A default that is not a plain word or number is quoted in help.*
+Decided 2026-12-11 (round-5 feedback): `Default: ".".`, `Default: "a b".`, `Default: "".`; a word or number stays bare, `Default: grid.`, `Default: @red.`, `Default: 1.5.` (`Arguments.showDefault`, which messages use too).
+. *A bad `--format` comes with the other violations.*
+Decided 2026-12-11 (round-6 feedback): `kbt search -p kb --format jsn --limit 0` reports both, `--format: must be one of json, yaml, text; got "jsn"; did you mean json?` and `--limit: must be at least 1, got 0`, in one `BAD_ARGUMENT`; also beside an unknown option or a missing required one, which before hid it, or which it hid.
+MCP's `format` (`output_format`) the same.
+. *Violations in the order of the command line, missing ones last.*
+Decided 2026-12-11 (round-6 feedback): each violation is listed where its option, positional value or unknown argument first appears on the command line; a missing required option, which has no place, after them; ties in the order of the parameters.
+`kbt search --kb x --limit 0` is `--kb: is not a parameter of search; …`, `--limit: must be at least 1, got 0`, `--project: is required`; before, the validator's violations came first, in the order of the declaration, and unknown options last.
+REST and MCP keep the order of the declaration, then unknown arguments: a JSON object has no order a caller would recognise.
+Round 7 changed that: they follow the order of the JSON object's keys, the missing last (link:argument-validation.adoc#feedback-7[argument validation]).
+. *One option is "the only option".*
+Decided 2026-12-11 (round-6 feedback): `--bogus: is not a parameter of purge; the only option is --all` (was `the options are --all`); REST and MCP `the only parameter is all`.
+. *The prefix rule says what may be left out.*
+Decided 2026-12-11 (round-6 feedback): help says `The @ may be left out.` (was `With or without @.`), and names values only where the rule does not cover all that have the prefix; see link:argument-validation.adoc#feedback-6[argument validation].
+. *A list option takes one value per occurrence; a word that looks like an option is never a value.*
+Decided 2026-12-11 (round-7 feedback): a `list(..)` option has arity `1` (was `1..*`, round 3), as `gh` and `kubectl` have it: several values by repeating the option, `--status open --status done`, or, where the list splits, `--prio A,B`.
+The word after the value is the next argument of the command, so that a mistyped or stray one is reported as itself: `bcard issues -r D --status open --limt 1` is `--limt: is not a parameter of issues; did you mean --limit? …` (was `--status: must be one of open, done; got "--limt", "1"`), `--prio Z --bogus` reports `--bogus` as unknown, and `--prio A stray` is `"stray": is not expected; issues takes no positional arguments`.
+And picocli no longer takes an unknown option for the value of the one before it (`setUnmatchedOptionsAllowedAsOptionParameters(false)`), for single options too: `--status --limt 1` is `--status: needs a value` and `--limt: is not a parameter of issues; did you mean --limit?`; an option after the place picocli stopped at is not reported as missing.
+A negative number and `-` (standard input) are still values.
+Help says `Several: repeat the option.` for a list that does not split; the usage line shows a required list as `--ids=<text>...` as before, an optional one as `[--status=<open|done>]...`.
+Rejected: keeping `1..*` and only stopping at words that look like options, which leaves `--prio A stray` taking `stray` as a priority, and `--status open done` meaning one thing on the CLI and nothing a REST query or MCP can say.
+Scripts that wrote `--ids a b` must write `--ids a --ids b` (or, for a list that splits, `--ids a,b`); they now get `"b": is not expected`, not a silent change.
+. *A surplus argument suggests the required option that is missing.*
+Decided 2026-12-11 (round-7 feedback): where exactly one required option that takes a value is missing, the first argument no positional takes suggests it: `bcard issue -r D nosuch` is `"nosuch": is not expected; issue takes no positional arguments; did you mean --id nosuch?`, with `--id: is required` after it; a value the shell would split is quoted, `--id 'no such'`.
+With two or more missing, no suggestion: which is meant cannot be told.
+Round 8 counts it once: the suggestion says what is missing, and `--id: is required` is no longer reported besides (see below).
+. *Exit codes in one order.*
+Decided 2026-12-11 (round-7 feedback): the help lists exit codes by number and, for each, the error codes alphabetically, at the root and in each command, so that the two lists read alike (`4  CONFLICT, NOT_FOUND`); before, the order of the lookup, which differed between a command's list and the root's union.
+. *`--format` offers the formats that exist.*
+Decided 2026-12-11 (round-7 feedback): the CLI adds its `text` view only where uni-api renders the result from its value; a result the operation writes itself in each format (a Markdown report) gets its declared formats only, and with one of them no `--format`.
+`--format` (or `--json`) on a command without it says why, before the list of options: `--format: is not a parameter of report (the result has one format, markdown, so there is no --format option); the only option is --month`, or `(issue has no result, so there is no --json option)`, as MCP says of its `format` argument.
+See link:content-negotiation.adoc#cli[content negotiation].
+. *A surplus word after a list option's value says how to give several.*
+Decided 2026-12-11 (round-8 feedback): one value per occurrence (round 7) made `--ids a b` a surplus `b`, and the message did not say why: `adir searchItems -r T -q a -H java adoc` was `"adoc": is not expected; searchItems takes no positional arguments`, kbt's `split … --take /types/0 /label/entries/1` was even told `did you mean --newId /label/entries/1?`.
+Now a surplus word right after a list option's value (`-H java adoc`, `--hideTypes=java adoc`) is `"adoc": is not expected; to give several, repeat the option: --hideTypes java --hideTypes adoc`, and for a list that splits `… repeat the option or separate them with commas: --prio A,B`.
+This comes before the missing-option hint (round 7), which the word then does not get.
+Surplus words after it join the one hint (`--hideTypes java --hideTypes adoc --hideTypes pdf`) and are not reported again; the run ends at a word the list's item type does not take, so `--prio A stray` is no list's business and keeps `"stray": is not expected; issues takes no positional arguments`.
+Rejected: one violation per word, each with the hint, which said the same thing three times.
+. *An unknown option is told the one required option that is missing.*
+Decided 2026-12-11 (round-8 feedback): where an unknown option has a value, nothing similar to it is an option, and exactly one required option that takes a value is missing, that one is suggested: shannon's `session_info --to a b` is `--to: is not a parameter of session_info; did you mean --target?` (the list left out where it would only repeat the suggestion, round 4) and `"b": is not expected; session_info takes no positional arguments` (before: `b` was told `did you mean --target b?`, `a` being the unknown option's value).
+A similar name still wins (`--rot` → `--root`); with two or more missing, no suggestion.
+Since round 17 only where that option is the only one left off the command line; since round 18 never (see the decisions below).
+. *Counted once.*
+Decided 2026-12-11 (round-8 feedback): a missing required option that a suggestion names, for a surplus word (`did you mean --query a?`) or for an unknown option (`did you mean --target?`), is not reported as `--query: is required` besides; the error has one violation where there is one mistake.
+. *A surplus word that fits one optional option.*
+Decided 2026-12-11 (round-8 feedback): where no required option is missing, the first surplus word is suggested for the one option not on the command line that takes a value, is not a boolean, and whose type takes the word: `bcard issues D` (the `-r` forgotten) is `"D": is not expected; issues takes no positional arguments; did you mean --root D?`, since `D` is no `--limit`.
+Where two could take it (`issues 5`: `--root` and `--limit`) or none, no suggestion.
+. *Help says "commas".*
+Decided 2026-12-11 (round-8 feedback): a list that splits says `several: repeat the option, or separate them with commas` (was `with ,.`, which read as a typo); `;` is `semicolons`, a space `spaces`, `:` `colons`, any other separator quoted, `"|"`.
+. *Nothing is nothing: an empty table writes no line to a program.*
+Decided 2026-12-11 (round-9 feedback): in a pipe an empty table, and any empty text result, writes nothing; `shannon list_sessions | wc -l` was 1, an empty line, which a script counted as a session.
+On a terminal an empty table shows its header where the columns are known (`ID  NAME`), else `(none)`, so that a person sees that the command ran and found nothing.
+`--json` still writes `[]`.
+Rejected: `(none)` in a pipe too, which a script would read as a row; nothing on a terminal, which looks like a hang or a crash.
+. *Counted once, and one suggestion per option.*
+Decided 2026-12-11 (round-9 feedback): a missing required option that any suggestion names, a similar name (`channel_create --chanel x` → `--channel`), an abbreviation (`set --ptr /data/x` → `--pointer`, `reviewMark -r P --cov pom.xml` → `--coverage`) or the one missing option, is not reported as `is required` besides (round 8 did so only for the missing-option hint).
+An option suggested for one unknown option is not suggested for another (`set --ptr /x --value 1` gave both `--pointer`), nor for a surplus word: `searchItems -r P --qry a b` was `"b": …; did you mean --query b?`, the unknown option's own suggestion again.
+A surplus word is offered an optional option (round 8) only where it is the one thing wrong: no option unknown, none missing.
+See link:argument-validation.adoc#feedback-9[argument validation] for REST and MCP.
+. *A surplus word that a list option on the command line takes.*
+Decided 2026-12-11 (round-9 feedback): where a word does not follow a list option's value but that option is on the command line and its item type takes the word, the word gets the "repeat the option" hint, with the values given: kbt's `merge --ids Carol --into Y Person` is `"Person": is not expected; to give several, repeat the option: --ids Carol --ids Person` (was `did you mean --versions Person?`, an option the user had not thought of).
+It comes after the missing-option hint (round 7) and before the optional-option guess (round 8); with two such lists, neither.
+. *The hint copies valid values only.*
+Decided 2026-12-11 (round-9 feedback): `build -d src lib=off`, where `src` is no `name=on|off`, is `--dirs: must be name=on or name=off, got "src"` and `"lib=off": is not expected; to give several, repeat the option: --dirs lib=off`; before, the hint wrote `--dirs src --dirs lib=off`, a command line that fails again.
+. *A path goes to the option that takes paths.*
+Decided 2026-12-11 (round-9 feedback): where several optional options take a surplus word, which round 8 left without a suggestion, a word that looks like a path (a `/` or `\`, a leading `.` or `~`, a file name with an extension) is suggested for the one option whose name says path (`root`, `path`, `dir`, `file`, `folder`, also inside a longer name) or whose format is `uri-reference`: bcard's `issues ./docs` → `did you mean --root ./docs?`.
+With none or two such options, and for a word that does not look like a path (`issues D`), still nothing.
+Rejected: preferring the first string option, a guess the declaration's order does not support.
+. *Long words keep their place and their end.*
+Decided 2026-12-11 (round-9 feedback): a surplus word is quoted whole up to 60 characters, a longer one as its first 20 characters, `…` and its last 39, so that `"/home/someone/projec…ith/several/levels/below/it/README.adoc"` shows its file name (`ArgumentValidator.showWord`); before, its first 40 characters.
+And the violations follow the command line for such words too: bcard's `issues <long path> 5` listed `"5"` first, since the shortened quote of the path was not found on the command line again; a quoted word is now matched by how it is shown.
+. *An unknown command with `--help` is an unknown command.*
+Decided 2026-12-11 (round-10 feedback): `xweb setColr --help` and `backstart-mock registered lst --help` printed the root's (or the group's) help and exited 0, since picocli does not report a word it cannot match when help is asked for; a script, or an agent, took the typo for success.
+Now a word before the first option that is no command of the root or of its group is `Error [UNKNOWN_OPERATION]: Unknown operation "setColr"; did you mean setColor?`, `Try 'xweb --help' …`, with the exit code `UNKNOWN_OPERATION` resolves to (2 unless the API declares another), wherever `--help`, `-h`, `--version` or `-V` is on the command line.
+`xweb --help setColr` (help first) is the root's help as asked, and `xweb setColor red --help` the command's: a word after a command is its argument, not a command.
+Rejected: printing the help and the error, which still leaves a reader to choose between them.
+Round 11 changed `xweb --help setColr`: see below.
+. *Commands the application runs itself are commands of the help.*
+Decided 2026-12-11 (round-11 feedback): xweb's `serve` and `mcp` are handled by its `main` before `UniApiCliRunner`, so the root's help did not list them and `xweb srve` was `Unknown operation "srve"` without a suggestion.
+`UniApiCliRunner.extraCommand(name, description)` lists such a command under `Commands:` with its description and makes it a name an unknown command is compared with (`xweb srve` → `did you mean serve?`, also with `--help`).
+`extraCommand(name, description, handler)` has `run` call it: `run("serve", "--port", "8080")` returns `handler.applyAsInt(List.of("--port", "8080"))`; the command's own options are its own, picocli does not parse them.
+Without a handler the application runs it before `run`, and should `run` get it anyway that is `INTERNAL_ERROR` (`"serve" is a command the application runs itself, and it did not`), never a silent exit 0.
+An operation or group of the same name wins.
+Rejected: a picocli subcommand that the application fills in, which ties its options to picocli's model.
+. *`--help` and `--version` are suggested.*
+Decided 2026-12-11 (round-11 feedback): `xweb --hlp` is `Unknown option "--hlp"; did you mean --help?` (was without a suggestion); since round 19 `--hlp: is not a parameter of xweb; did you mean --help? …`, and in a command `--hlp: is not a parameter of greet; did you mean --help? …`; the command's own options are compared first, so `--nme` is still `--name`.
+. *Help first is no way around an unknown command; `help <command>`.*
+Decided 2026-12-11 (round-11 feedback): `xweb --help nosuchcmd` printed the root's help and exited 0, while `xweb nosuchcmd --help` was `UNKNOWN_OPERATION` (round 10); the help options are now passed over when the words are checked, so both are `UNKNOWN_OPERATION` with exit code 2.
+`xweb --help greet` still prints the root's help, as picocli does.
+`help` is a command, listed as `help  Shows the help of a command: help <command>`: `xweb help` is the root's help, `xweb help greet` is `xweb greet --help`, `xweb help registered list` a grouped command's, and `xweb help nosuchcmd` `UNKNOWN_OPERATION` with suggestions, exit 2; `help serve` passes `--help` to an extra command's handler.
+An API with an operation or group named `help` keeps it, and has no help command.
+Rejected: picocli's `HelpCommand`, which prints the root's help with exit 0 for an unknown name.
+. *Surplus words that line up with missing options get the whole line.*
+Decided 2026-12-11 (round-11 feedback): `bcard set abc status open`, where `--id`, `--key` and `--value` are required, was three `is not expected` and three `is required`, with no suggestion since round 7 suggests only where one option is missing.
+Now two or more surplus words, where no option is unknown, the command takes no positionals and no word follows a list option's value, are put in order to the required options that are missing, in the order they are declared, and the words left over to the optional ones not on the command line that take a value (booleans and streams not), if those are exactly as many: `"abc": is not expected; set takes no positional arguments; did you mean --id abc --key status --value open?`, one violation, the other words and the `is required` not reported besides.
+Each word must fit its option's type (`tag abc many` for `--id` and an integer `--count`: nothing); fewer words than missing options, or more optional options than words left over (`tag abc 5 red` with `--label` and `--colour`), suggest nothing: which is meant cannot be told.
+One word and one missing option stays round 7's `did you mean --id nosuch?`.
+Round 12 changed which optional options count and the order: see below.
+. *Surplus words follow the declaration, and a defaulted option is no candidate.*
+Decided 2026-12-11 (round-12 feedback): round 11 put the words to the missing required options first and the optional ones after, so that backstart-mock's `revoke maps max card-bundle`, typed in the declared order `--tenant` (optional), `--username`, `--plan`, became `--username maps --plan max --tenant card-bundle`.
+And it never fired for its own example: bcard's `set` has an optional `--value` and an optional `--root` with the default `"."`, so `set <id> status open` had two optional candidates for one word left over, and `set --id X status open` suggested `--key status` alone.
+Now the candidates are the missing required options and the operation's own optional ones (not the API's, `ApiDefinition.params()`) that are not on the command line, take one value (not a boolean, not a stream) and have no default: a default says the option is meant to be left out.
+The words must be exactly as many as the missing required options, or as all the candidates; they are then put in the order the options are declared, across required and optional ones: `did you mean --tenant maps --username max --plan card-bundle?`, `did you mean --id X --key status --value open?`, `did you mean --key status --value open?`.
+Anything else, still nothing.
+Rejected: taking defaulted options as candidates of last resort, which makes the rule harder to predict for a gain no example showed.
+Round 13 replaced the counting by readings, and took defaulted narrow options back in: see below.
+. *One word several options take goes to the narrow one.*
+Decided 2026-12-11 (round-12 feedback): where several optional options take a single surplus word and the word does not go to a path option (round 9), it goes to the one whose type takes only some words, an integer, a number or an enum, where there is exactly one: `readTree ./docs 1` → `did you mean --depth 1?`, not `--filter`; bcard's `issues 5` → `--limit 5` (round 8 said nothing, its test changed).
+Two such options, or none, still nothing.
+. *An extra command answers its help; handlers get the streams.*
+Decided 2026-12-11 (round-12 feedback): `extraCommand(name, description)` without a handler answered `help serve` and `serve --help` with `INTERNAL_ERROR`, exit 1, while the root's help advertised `help <command>`; adir, cardui, shannon, backcard, xweb, kbt and backstart-mock all wrote handlers that only printed a usage.
+Now without a handler, `help serve`, `serve --help` and `serve -h` print `Usage: xweb serve` and the description, exit 0; `extraCommand(name, description, usageText)` adds an empty line and the text as given (its options, environment variables).
+`serve` itself is still `INTERNAL_ERROR`: the application runs it before `run`.
+`extraCommand(name, description, ExtraCommandHandler)` gives a handler the runner's `out` and `err` besides the words, `(args, out, err) -> …`, flushed after it returns; the round-11 `ToIntFunction<List<String>>` stays, and Java tells the two by the lambda's number of parameters.
+Rejected: a context object for the handler, which would be one more type for three values.
+. *`help --help` is the root's help; `help --hlp` is a mistyped option.*
+Decided 2026-12-11 (round-12 feedback): `help` appended `--help` to the words after it, so that `help --help` and `help -h` gave picocli `--help` twice, `option '--help' should be specified only once`, `BAD_ARGUMENT`; and `help --hlp` became `--hlp --help`, the root's help with exit 0.
+Now the words are taken as they are where they ask for help themselves (`help --help`, `help -h`, `help greet -h`) or start with an option that is no help option (`help --hlp`: `Unknown option "--hlp"; did you mean --help?`, exit 2).
+. *No command is the root's help, as an error.*
+Decided 2026-12-11 (round-12 feedback): `xweb` alone was picocli's `Missing required subcommand` and a `Try` line.
+Now it is `Error [BAD_ARGUMENT]: Missing command`, an empty line and the root's help, all on standard error, with `BAD_ARGUMENT`'s exit code (2 unless the API declares another); a group alone, `xweb registered`, is `Missing command of registered` and the group's help.
+A person who types the name alone sees the commands; a script does not take it for success; the first line has the form of every other error.
+Rejected: the help on standard output with exit 0 (`gh`), which a script cannot tell from a command that ran; the help alone without the `Error` line.
+. *Other commands have a section of their own; the root's help has an epilogue.*
+Decided 2026-12-11 (round-12 feedback): the extra commands and `help` were listed among the API's commands, `help` sorted in.
+Now `Commands:` lists the API's operations and groups, and `Other commands:`, right after it, the extra commands and `help`, so that a reader tells what the API does from what the application adds.
+The heading names neither origin: `help` is uni-api's, not the application's, so "Commands the application runs:" would be wrong for it; listing the extra commands first would put the application's plumbing before the API.
+`UniApiCliRunner.epilogue(text)` ends the root's help, after the exit codes and an empty line, with the text as given (`Environment:`, the variables the application reads); groups and commands do not repeat it.
+. *A command without parameters takes no options of its own.*
+Decided 2026-12-11 (round-12 feedback): `status --hlp` said `which takes no options`, while `status --help` lists `--format`, `--json`, `--help` and `--version`; it says `which takes no options of its own`.
+. *A hint for surplus words only where exactly one reading of them exists.*
+Decided 2026-12-11 (round-13 feedback): agents follow these hints, so a wrong one can run another call, a write among them.
+Round 12 took the missing required options alone where the words were as many: backstart-mock's `revoke maps max`, with an optional `--tenant` declared before the required `--username` and `--plan`, was `did you mean --username maps --plan max?`, although `--tenant maps --username max` is as likely, and the hint hid `--plan: is required`.
+Now every reading of the words is counted, and there is a hint only where there is exactly one; any doubt, none, and the plain violations stay.
+A reading gives each word one option, in the order the options are declared, each word fitting its option's type.
+The options are the missing required ones, the operation's own optional ones not on the command line that take one value and have no default, and the defaulted ones whose type takes only some words (an integer, a number, an enum).
+Required options may be left out, as forgotten (`revoke maps max` reads as `--tenant maps --username max`), but an optional text option declared after one left out gets no word: `set abc status open` with a required `--value` and an optional `--note` after it is not `--id abc --key status --note open`; a narrow option may (`issues 5`: `--repo 5` or `--limit 5`).
+A defaulted option gets a word only in a reading that gives every missing required option one, so that xweb's `place R n1 1 2 3 4` is not read as values of the view's defaulted numbers, and `findFiles T Invoice 5` is `--root T --query Invoice --limit 5`.
+This also covers words where no required option is missing: `reviewMark -r T -c a.txt max note` → `--reviewer max --note note`; one such word keeps the round-8, -9 and -12 rule (the one option that takes it, the path option for a path, the narrow option).
+The search gives up, without a hint, beyond 8 words, 24 options, 2000 readings or 100000 steps.
+Rejected: a hint for the words all readings agree on (cardui's `cards r 1` → `--ids r`), since a hint is read as the whole corrected line; preferring the narrow option between readings of several words (`tag abc 5` → `--count 5` over `--label 5`), which picks among plausible readings.
+. *A value of an enum goes to that enum or nowhere.*
+Decided 2026-12-11 (round-13 feedback): adir's `reviewMark tree a.txt failed max` was `did you mean --root tree --coverage a.txt --reviewer failed --note max?`, the verdict inverted: `--result`, whose value `failed` is, has a default and was no candidate.
+Now a word that is a value of an enum option not on the command line, canonical or synonym, in any case, with or without its optional prefix, can be given to an enum option that takes it and to no other; that option is a candidate even with a default, even an API-wide one.
+`reviewMark T a.txt failed` → `--root T --coverage a.txt --result failed`; `reviewMark tree a.txt failed max` has two readings (`--reviewer max`, `--note max`) and no hint.
+. *The missing option gets the word that fits it best, or none.*
+Decided 2026-12-11 (round-13 feedback): the one missing required option was suggested for the first surplus word, so that xweb's `readTree 1 target/r13/tree` was `did you mean --path 1?`.
+Now where no reading in declaration order exists, readings in any order count: `readTree 1 target/r13/tree` → `did you mean --path target/r13/tree --depth 1?`.
+Where no reading places every word, the missing option is suggested for the only word its type takes, else the only one no other option takes, else the only path-looking one where the option's name says path: `readTree 1 target/r13/tree extra` → `"target/r13/tree": … did you mean --path target/r13/tree?`; otherwise for none (`issue -r D nosuch junk`, was `--id nosuch`).
+Where several readings exist, none: `user max` (backstart-mock, `--tenant` or `--username`) is no longer `--username max`.
+. *An extra command that is not run here says so; handlers report usage errors as the CLI does.*
+Decided 2026-12-11 (round-13 feedback): `run("serve")` without a handler was `INTERNAL_ERROR`, exit code 1, `"serve" is a command the application runs itself, and it did not`, which reads like a bug where the runner serves a command line that cannot run it (a daemon's `/cli`).
+Now it is `UNKNOWN_OPERATION`, `serve is not available here; run "xweb serve" directly`, exit code 2 unless the API declares another; `extraCommandUnavailable(message)` words it (`{app}`, `{command}`).
+`UNKNOWN_OPERATION` rather than `BAD_ARGUMENT`: no argument would make it run; rather than a new code: the root's help lists it already, and a script tells it from success.
+`takesNoArguments(names...)` makes `mcp foo` `Error [BAD_ARGUMENT]: "foo": is not expected; mcp takes no arguments`, the `Try 'xweb mcp --help'` line and `BAD_ARGUMENT`'s resolved exit code, with or without a handler, which is then not called; without it, a command without a handler is not available here whatever its words.
+`usageError(command, message)` prints `Error [BAD_ARGUMENT]: <message>` and `Try '<app> <command> --help' …`, and returns the resolved exit code, for a handler to return.
+. *An extra command's synopsis; its own help.*
+Decided 2026-12-11 (round-13 feedback): `extraCommand(name, description, synopsis, usageText)` puts the synopsis in the `Usage:` line (`Usage: xweb serve [--port <port>]`), then the description and the text; a `usageText` that starts with `Usage:` is the command's whole help, printed as it is, and the description is only the root's listing's.
+. *The epilogue as given.*
+Decided 2026-12-11 (round-13 feedback): `epilogue(text)` went through picocli's footer, which wraps at about 80 columns and lost the indentation of continued lines; it is now a section of its own that prints the text as it is, after an empty line.
+. *Jetty's refusals in JSON.*
+Decided 2026-12-11 (round-13 feedback): a `Host` header with a `"` was Jetty's HTML page `400 Bad HostPort`, before any route or the cross-site guard.
+`UniApiRestServer`, `McpStreamableServer` and `McpSseServer` set `UniApiRestServer.JsonErrorHandler` as Jetty's server error handler: `{"code": "BAD_REQUEST", "message": "The Host header is no host name or address with a port: Bad HostPort"}`, another status as `HTTP_<status>`.
+Round 14 left out `: Bad HostPort`, Jetty's name for it, and answers in JSON-RPC on MCP's own servers: see below.
+. *The hint for surplus words: safe first, helpful second.*
+Decided 2026-12-11 (round-14 feedback): the hint (round 11, a convenience) gave wrong lines three rounds running, and agents ran them, writes among them: shannon's `broadcast_message hello nwo` was `--from_name nwo`, kbt's `merge -g people Alice Bob` `--ids Alice --into Bob`, backstart-mock's `grant max maps card-bundle` a grant in the tenant `max`.
+A missing hint is cosmetic; a wrong one is a functional bug.
+Now the readings of round 13 are counted with more of them, and the one reading is told only where nothing in it is a guess:
++
+--
+* A required option may be left out, as forgotten, and the word go to an optional text option: bcard's `set ISSUES.adoc#bar done` reads as `--id … --key done` and `--id … --value done`, so no hint (was `--key done`); `entity -k node Alice` likewise (was `--graph Alice`).
+Not where the word fits a number or an enum option that is left out: `place R n1 1 2 3 4` is not `… --w 3 --focus 4`, `--h` left out.
+* A list option may take several of the words: `merge -g people Alice Bob` reads as `--ids Alice --into Bob` and as `--ids Alice --ids Bob`, so no hint.
+* A word that is a result format goes to `--format` or nowhere, where the command has `--format`; `true`, `false` and the name of a boolean option not given go to no option that takes a value; a word similar to a value of an enum option not given (`Suggestions.similar`) goes to no other option.
+Such a word is told its own option where there is one: `did you mean --format json?`, `--deep?`, `--priority now?`; `true`, `false` and a word similar to several values, nothing.
+* The one reading is told only where every word goes to a missing required option, or to an option whose type takes only some words, a number or an enum value; never where a word goes to an optional text option.
+Help sorted the options alphabetically, so the order of two text words could not be known; an optional option, given or not, makes the count of words no clue either (`user max maps` was `--tenant max --username maps`).
+Between required options the declared order is trusted: help and the usage line now show it (`findFiles T '*.adoc' 10` → `--root T --query '*.adoc' --limit 10`, `place R n1 1 2 3 4`, `reviewMark T a.txt failed`, `send_message bob hello now` keep their hint).
+--
++
+The rule for the one missing required option (round 7, 13) takes the word no other candidate takes: `listDir T json` is not `--path T`, since `--root`, optional, takes `T` as well.
+The single-word rules (round 8, 9, 12) stay, with the same exclusions: `reviewNotes -r T json` → `--format json`, not `--reviewType json`; `counts opne` → `--state open`, not `--root opne`.
+Lost, where they were right: `user maps max`, `revoke maps max card-bundle`, `grant maps max pro 2`, `app-token maps cli`, `put-user maps max {…}`, `reviewMark -r T -c a.txt max note`, `reviewMark -r T a.txt`, `listDir docs`, `listDir docs T`, `entity D people node Alice`, `set abc status open`, `set --id abc status open`, `send_message bob hello`.
+Rejected: no hint wherever two text words go to text options, required ones too (the strict reading of "in either order"), which loses `findFiles`, `place`, `reviewMark` and `send_message`, whose order help now shows; hints for the words all readings agree on, as in round 13; dropping the hint for several words altogether, since the lines kept have no second reading at all once a forgotten option and a list are counted.
+. *The hint for several words is the whole line.*
+Decided 2026-12-11 (round-14 feedback): `did you mean --query Invoice --limit 5?` read as the line to run, without the `-r T` the user had given.
+Now it is the command line as typed, the surplus words replaced, where the first was, by the options: `did you mean adir findFiles -r T --query Invoice --limit 5?`; a hint for one word stays `did you mean --id nosuch?`.
+. *Options in declaration order.*
+Decided 2026-12-11 (round-14 feedback): a command's help and its usage line list the options in the order they are declared (picocli's `sortOptions(false)`, `sortSynopsis(false)`), not alphabetically: `Usage: backstart-mock grant [-hV] [-t=<text>] -u=<text> --plan=<text> [-q=<int>]`.
+It is the order the API's author chose, the one surplus words are read in, and the one REST and MCP show; `--help` and `--version` come first.
+No help snapshot of uni-api's tests changed; downstream snapshots of help with several options do.
+. *Usage errors of handlers, at the root and with a suggestion; an extra command's help wrapped.*
+Decided 2026-12-11 (round-14 feedback): `usageError(null, message)` is the root's, `Try 'xweb --help' …`; `usageError(command, word, knownOptions)` words a word the handler does not know as the CLI words its own, with `did you mean`.
+`help serve` wraps the description at 80 columns, as the root's listing does.
+. *Jetty's refusals without Jetty's words; MCP's in JSON-RPC.*
+Decided 2026-12-11 (round-14 feedback): the message is `The Host header is no host name or address with a port`, without `: Bad HostPort`.
+`McpStreamableServer` and `McpSseServer` started on their own answer it as they answer a refused origin, `{"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "…", "data": {"code": "BAD_REQUEST"}}}` (`JsonErrorHandler.jsonRpc()`).
+`JsonErrorHandler` is no longer final and takes the body as a function of the status and the message.
+. *A lone word goes to no optional free-text option, nor to an option of the API's.*
+Decided 2026-12-11 (round-15 feedback): round 14 made the line-up of several words safe; the one-word rule (round 8) still gave a word to the one optional option whose type took it, and every text option takes every word.
+shannon's `broadcast_message --text hi all` was `did you mean --from_name all?`, a broadcast under another name; `send_message --target bob --text hi urgent` `--from_name urgent`; `channel_publish --channel general --text hi bob` `--sender bob`; bcard's `set -i X -k prio -v B C` `--root C`, a write in another folder; `issue --id X full` `--root full`; cardui's `cards --ids r deep` `--fields deep`; xweb's `readTree -p T deep` and `completePath -q target/r1 fast` `--call …`, the API-wide cancel id.
+Now a lone word is not suggested for an optional option that is free text (a string without an enum, a pattern or a format), except the operation's only parameter (`bcard files docs` → `--root docs`) and, for an option whose name says path, a word that looks like one (`issue --id X ./docs` → `--root ./docs`); never for an option of the API's.
+Numbers, enum values and the one missing required option keep their hints (`issues 5` → `--limit 5`, `counts done` → `--state done`, `issues D` → `--repo D`).
+A `pattern` makes an option no longer free text: see <<hints>>.
+Lost, where they were right: a lone word for an optional text option where it was meant, such as round 8's `bcard issues D` → `--root D` (`RoundEightFeedbackTest` changed); `./D` still is.
+. *An option's name is that option's.*
+Decided 2026-12-11 (round-15 feedback): `send_message --target bob --text hi priority` was `--from_name priority`, `counts prio` `--root prio`.
+A surplus word that is an option's name, compared without case, dashes and underscores, goes to no other option: where the option is not given and the word is the only surplus one, `did you mean --priority <next|later|now>?`, with the label help shows; else nothing (`reviewMark -r T -c a.txt max note` keeps no hint).
+A word like a boolean option's name (the same, or a beginning of three letters or more) is that switch: `dry`, `dry-run`, `dryRun` → `did you mean --dryRun?`; two such switches, nothing.
+Rejected: words a few edits from a switch's name (`forse` for `--force`): a switch is a change of behaviour, and an edit away is not strong enough.
+. *Text words keep their order.*
+Decided 2026-12-11 (round-15 feedback): where no reading in the declared order exists, round 13 counted readings in any order, so that `readTree 1 target/r13/tree` is `--path target/r13/tree --depth 1`.
+That also moved text words: `channel_publish 'hello world' general now` (where `--channel` has a pattern) was `--channel general --text 'hello world'`, `send_message bob ' ' now` `--target ' ' --text bob`.
+Now a reading in another order is told only where the words that go to text options are in the order of their options; numbers and enum values may move, being strongly identified: `readTree 2 T` → `--path T --depth 2` and `channel_history 5 general` → `--channel general --limit 5` stay.
+. *A typed `--` is not copied into the line.*
+Decided 2026-12-11 (round-15 feedback): `send_message -- bob hello now` was `did you mean shannon send_message -- --target bob --text hello --priority now?`, which fails again, the options after `--` being values.
+Now the line leaves the `--` out, and there is no line where a word after it would stay.
+A word after `--` that looks like an option is `"--target": is not expected; send_message takes no positional arguments; after "--" every word is a value, not an option` (was `--target: is not a parameter of send_message; did you mean --target?`).
+. *A format a switch or a missing option could take is no hint.*
+Decided 2026-12-11 (round-15 feedback): bcard's `issues text`, with a `--text` switch, was `--format text`; adir's `findFiles -r T json` was `--format json` while `--query` was missing, and `--query json` is as likely.
+Now a format that is also a switch's name, and a format, a switch's name or an option's name that a missing required option takes as well, get no hint; round 14's `listDir T json` loses its `--format json` (`RoundFourteenFeedbackTest` changed).
+A word near an enum value (round 14) keeps its hint where options are missing: `send_message bob hello nwo` → `--priority now`.
+Rejected: both options in one hint (`--format text or --text`), a line no agent can run as it is.
+. *Near a value and its synonym: the value.*
+Decided 2026-12-11 (round-15 feedback): `faild` is near `failed` and its synonym `fail`, which counted as two and gave no hint; a synonym now stands for its value, `did you mean --result failed?`.
+. *The runner's options, a repeated option, the `=` form.*
+Decided 2026-12-11 (round-15 feedback): an unknown option is compared with the `--format` and `--json` the runner adds, and the list names them: `counts --josn` → `did you mean --json? the options are --root, --state, --prio, --format, --json` (`RoundSixFeedbackTest` and `RoundSevenFeedbackTest` changed); a command without options of its own still says so.
+An option given twice is `--target: is given more than once; it takes one value` (was picocli's `option '--target' (<text>) should be specified only once`).
+`usageError(command, "--port=8080", knownOptions)` with `--port` known is `--port=8080: the form --port=<value> is not taken; give the value as a word of its own: --port 8080` (was `--port: is not a parameter of serve`).
+Since round 21 only with the switches given, `usageError(command, word, knownOptions, switches)`; see below.
+. *A forgotten required option still counts.*
+Decided 2026-12-11 (round-15 feedback): counting the reading where a required option is forgotten only where the word fits a number or an enum option would give `channel_create general` → `--channel general` back, and `set ISSUES.adoc#bar done` → `--key done`, which is wrong; both stay without a hint.
+`channel_create general` may as well be `--description general` with `--channel` forgotten, and a hint there creates a channel.
+. *The error handler's media type and path.*
+Decided 2026-12-11 (round-15 feedback): `JsonErrorHandler` sent `application/json` whatever the body, an RFC 9457 one too, and its body could not tell a mounted MCP path from the others.
+`new JsonErrorHandler(contentType, (path, status, message) -> …)` sends the body as `contentType`, made from the request's path besides; `JsonErrorHandler.problemDetails()` is RFC 9457 (`type`, `title`, `status`, `detail`, `code`, `instance`) as `application/problem+json`.
+`UniApiRestServer.mcp("/mcp")` answers a refused `Host` on `/mcp` in the JSON-RPC envelope, as MCP's own servers do, and elsewhere as the REST body.
+Rejected for now: `noHint()` on `ParamBuilder`, which would add a field to the model and its JSON for what a `pattern` already does.
+. *Surplus-word hints cut down to a core that cannot be wrong.*
+Decided 2026-12-12 (round-16 feedback): for four rounds (12 to 15) every tightening of the hints was followed by new wrong ones, and agents ran them: shannon's `send_message --target bob --text thanks for` was `did you mean --force?`, and the message went out forced; kbt's `put … --versions v1 dryRun=true` was `--versions v1 --versions dryRun=true`, run as a write without its dry run; adir's `findFiles -r T 5` was `--query 5`, `--limit` meant; bcard's `set -i X -k text -v some more text` was `--format text`.
+Each round had added exceptions; the loop converges only by removing hint paths.
+Now a surplus word gets one of the hints of <<hints>> or none: the line only where every word goes to a missing required option in declaration order and no option left off the command line could take any of them; one word for the operation's only option, an enum's exact value, a format, an option's name; a word after a free-text value is told to quote it; a list's "repeat the option" only where nothing is in doubt; a yes or no after a switch says it is a switch.
++
+Removed: the readings of rounds 13 to 15 (optional and defaulted options in the line, other orders), the word that fits the one missing option best (round 13), a switch's name or a beginning of it (`dry` → `--dryRun`, `for` → `--force`), a word near an enum value (`nwo` → `--priority now`), an option's name where other words are surplus or an option is missing, `--format json` where an option is missing, a path for the option whose name says path (round 9), a number or an enum for the one narrow option (round 12), the one optional option that takes the word (round 8), and "repeat the option" where the list is given twice, a word repeats its value or an option is missing.
++
+Lost, where they were right: `findFiles T Invoice 5`, `reviewMark T a.txt failed`, `place R n1 1 2 3 4`, `setColor R n1 red`, `send_message bob hello now`, `readTree 1 target/r13/tree` and `readTree 2 T` (an optional option is left off that takes a word, or the words are more than the missing options); `issues 5`, `readTree -p T 1`, `issue --id X ./docs`, `bcard issues ./D` (a number or a path for the one option); `dry` → `--dryRun`, `… red deep` → `--deep`; `nwo` → `--priority now`, `opne` → `--state open`, `faild` → `--result failed`; `issue -r D nosuch` → `--id nosuch` and `reviewMark -r T -c a.txt failed` → `--result failed`, the word now following a free-text value (`issue nosuch -r D` keeps it); `merge --ids Carol --into Y Person` and `split … --take /types/0 /label/entries/1` with `--newId` missing ("repeat the option").
+`RoundSevenFeedbackTest`, `RoundEightFeedbackTest`, `RoundNineFeedbackTest`, `RoundElevenFeedbackTest`, `RoundTwelveFeedbackTest`, `RoundThirteenFeedbackTest`, `RoundFourteenFeedbackTest` and `RoundFifteenFeedbackTest` changed; `RoundSixteenFeedbackTest` holds every wrong-hint repro of rounds 13 to 16 in one table.
++
+Rejected: one more round of exceptions, which four rounds showed does not converge; no hints at all, which loses the safe ones (`issue nosuch -r D`, `findFiles T Invoice`, `counts done`).
+. *`-h` where a command has an option `h`.*
+Decided 2026-12-12 (round-16 feedback): xweb's `place … -w 3 -h 4` printed the help and exited 0, and nothing was placed.
+Now `-h` (or `-V`) with other words, where the command has an option named `h` (`V`), is `Error [BAD_ARGUMENT]: -h is help here; the option h is --h: --h 4`, the `Try` line and `BAD_ARGUMENT`'s exit code; `place -h` alone is still help.
+Rejected: leaving `-h` out of such commands, which makes help differ between commands; a warning at `build()`, which every run of the application would print, to users who cannot change the model.
+. *`--json` against another `--format`.*
+Decided 2026-12-12 (round-16 feedback): `--json --format text`, in either order, printed one of them without a word.
+Now it is `--json: asks for JSON and --format for text; give one of them`, `BAD_ARGUMENT`; `--json --format json` is fine.
+`--json=false` is `--json: takes no value; give --json alone, or leave it out` (was picocli's `should be specified without 'false' parameter`; since round 22 it is taken), `--json --json` `--json: is given more than once; give it once`, and a yes or no after a switch (`--force yes`) `"yes": is not expected; --force is a switch; give --force or --force=false`.
+. *A hint names an option for a stray word only where it is provably right.*
+Decided 2026-12-12 (round-17 feedback): round 16's `if it belongs to --x, quote it: --x '…'` named the wrong option in more than a quarter of real lines, and following it wrote wrong data: adir's `reviewMark -r T -c a.txt failed` became `--coverage 'a.txt failed'` and recorded an OK verdict; bcard's `set -i X -k prio B` `--key 'prio B'`, which removed a property; shannon's `send_message … --text hi now` sent at the wrong priority, `broadcast_message --text hi self` broadcast; adir's `findFiles -r T 5` was `--root 'T 5'`.
+Now the words right after a free-text option's value are `"now": is not expected; a value with spaces must be quoted as one word`, once on a line, naming no option (removed in round 22).
+Words that make one of an enum's values with the option's value, exactly, are told it: `issues --pinned not pinned` → `a value with spaces must be quoted as one word: --pinned 'not pinned'`, and `"not"` is not reported as no value of the enum besides.
++
+An unknown option with no similar name was told the one required option that is missing (round 9): backstart-mock's `token -t maps -c mighty-maps` was `did you mean --username?`, `--client` meant, and running it invented a user and issued tokens.
+Now that is told only where the missing option is the only one left off the command line, the runner's `--format` and `--json` aside; a one-letter option is told the one option whose name starts with its letter, in any case, where it is not given and takes the value given (`-c` → `--client`); else nothing.
+Lost: `send_message --to bob --text hi` → `--target`, `findFiles --root X --pattern Invoice` → `--query` (optional options are left off).
++
+Rejected: keeping the quote hint where the option "most likely" takes the words, which is what rounds 13 to 16 tried.
+. *`-h` where the command has `-H`.*
+Decided 2026-12-12 (round-17 feedback): `searchItems -r T -q x -h java`, `-H` (`--hideTypes`) meant, printed the help and exited 0, and nothing was searched.
+Now `-h` with other words, where the command has a short option `-H`, is `-h shows help and takes no other words; did you mean -H (--hideTypes)?`, `BAD_ARGUMENT`; so `-V` where it has `-v`.
+`cmd -h` alone is help, and so is `-h` with other words where there is no such option.
+. *Smaller fixes.*
+Decided 2026-12-12 (round-17 feedback):
+`help serve x` (and `help readTree x`) printed the help and exited 0; now `"x": is not expected; help takes the name of a command only: xweb help serve`, `BAD_ARGUMENT`, as `help nosuch` is an error.
+`--output-json --format text` is told as typed: `--output-json: asks for JSON and --format for text; give one of them` (was `--json: …`).
+The runner's `--json yes` is `--json is a switch; give --json or --json=false`, as the operation's switches are; `--dryRun=yes` is `--dryRun: must be true or false, got "yes"; give --dryRun or --dryRun=false`. Since round 23 a yes is told `give --json` (`give --dryRun`) only, a no `give --json=false, or leave it out`.
+A WebSocket upgrade to a path without a handler is checked by the cross-site guard first (`403 FORBIDDEN_ORIGIN` for a page of another site) and is then `404 NO_ROUTE`, `No route at GET /x`, as JSON (was Jetty's `HTTP_404`, `WebSocket handler not found`, before the guard).
+`RoundSeventeenFeedbackTest` holds the repros of round 17 and runs those of rounds 13 to 16 with them.
+. *An unknown option is not told the missing required option.*
+Decided 2026-12-12 (round-18 feedback): round 17 told it only where it was the only option left off the line, and it still named wrong options, which agents followed to wrong data with exit 0: adir's `keysUnbind -r T -w widget:tree -k Ctrl+A` → `--action` (reported success, unbound nothing), `reviewStates -r T -p a.txt` → `--reviewType` (wrong data), `gitRefs -r T -b main` → `--repo`, `saveLenses -r T -f lenses.json` → `--content`, `plantumlGraph -r T -p x.puml` → `--id`.
+The hint is removed; an unknown option keeps a similar name or abbreviation, and the one-letter rule.
+`RoundTwoFeedbackTest`, `RoundSixFeedbackTest`, `RoundEightFeedbackTest` and `RoundSeventeenFeedbackTest` changed: their unknown options (`--pattern`, `--kb`, `--text`, `--to`, `--who`) are now told the options, and the missing option is `is required`.
++
+Rejected: narrowing it once more; the standing rule is that a hint naming an option must be provably right, and removing a rule converges where patching it did not.
+. *A one-letter option is told only the option it can only mean.*
+Decided 2026-12-12 (round-18 feedback): the round-17 rule counted every option starting with the letter, then required that the one be free and take the value.
+Now only the options not given that take the value count, before the one is required (`setLayout -L grid` → `--layout` beside `--levels` and `--labels`; `issues -s open` → `--status` beside `--sort`; `send_message --text hi -t bob` → `--target`); a bare `-x` counts only switches, `-x v` only options whose type takes `v`; a switch on by default is never told (`xweb view -r T -d` was `--dotFolders`, on already); nothing where another operation of the API declares the letter as the short alias of an option of another name (`-d` is `--deep` in `setColor` and `--depth` in `readTree`).
+The other case of a short alias of the operation is told where that option is not given and takes the value: `findFiles -N 5` → `did you mean -n (--limit)?`, `setColor -C red` → `-c (--color)`.
+. *`-h` with `-H`, the option `h`, `-V` everywhere, enum values with spaces.*
+Decided 2026-12-12 (round-18 feedback):
+`-h` where the command has `-H` is refused only where a word that is no option follows it directly; `searchItems -r T -q Invoice -h` is help again.
+`place -r T -h`, where `h` is an option, is `-h shows help and takes no other words: xweb place -h; the option h is --h <number>` (with a value after it `-h is help here; the option h is --h: --h 4`, as before).
+`<command> -V` and `--version` printed an empty line on every command and group; each now has the root's version (`xweb 1`).
+The quote hint for an enum value with spaces covers a list of an enum, also one that splits (its last item), any case where the enum allows it, and synonyms: bcard's `--pinned not pinned`, `--pinned Not Pinned`, `--pinned any,not pinned`.
+`RoundEighteenFeedbackTest` holds the repros of round 18 and runs those of rounds 13 to 17 with them.
+. *`-V` and `-h` with other words are errors on every command.*
+Decided 2026-12-12 (round-19 feedback): a command line that ends in exit 0 without doing what was typed is a functional fault, and round 18 refused `-h` and `-V` with other words only where the command had `-H` or `-v`: bcard's `set -i X -k prio -V`, `set … -v B -V`, shannon's `send_message --target bob --text hi -V` and cardui's `cards -i r -f title -V` printed the version, exit 0, and did nothing; backstart-mock's `grant … -h 2`, `user -t maps -h max`, xweb's `setColor … -h red`, kbt's `search … -h node` and cardui's `layout -h 600` printed the help.
+Now `-V` with any other word is `-V shows the version and takes no other words: bcard -V`, and `-h` followed by a word `-h shows help and takes no other words: cardui layout -h`, `BAD_ARGUMENT` (see <<help-version>>).
+`-H (--x)` is named only where nothing else may be meant: adir's `graphView -r T -h 20` named `-H`, where `--limit` takes 20; `-v (--x)` only where it takes the word, or is a switch and no word follows.
+`--help=java` is `-h java` (was `--help: must be true or false, got "java"; give --help or --help=false`).
+`<extra command> -V` is the root's version, as `<extra command> -h` is its usage: shannon's `mcp -V` was `"-V": is not expected; mcp takes no arguments`, cardui's `serve -V` `run "cardui serve" directly`, which starts a server; a handler is not called.
+`help <command> -V` is the error, not the version: `help` is a word, and the rule has no exception.
+`RoundSeventeenFeedbackTest` and `RoundEighteenFeedbackTest` changed: the `-h`/`-V` messages name the help or version asked for (`… takes no other words: xweb searchItems -h; did you mean -H (--hideTypes)?`, was `… takes no other words; did you mean …`).
++
+Rejected: printing the version and ignoring the other words, which is what an agent took for success.
+. *The one-letter rule, round 19.*
+Decided 2026-12-12 (round-19 feedback): `-x yes` (or `no`, `on`, `off`, `true`, `false`, `1`, `0`) counts the switches as candidates, so that shannon's `send_message … -f yes` is no hint (it was `--from_name`; `--force` was meant as likely); `RoundSeventeenFeedbackTest`'s `issues -d yes` is now `--dryRun`, the only option with `d`.
+A bare `-x` where a switch with that letter is given is no hint: kbt's `set … -d --dryRun=false` was `--delete`.
+A list that splits takes a value item by item: `issues -s done,open` → `--status` (was none).
+The "another operation has the letter as a short alias" block compares in either case, the safer choice, as it gives fewer hints (round 18 compared the case, while the rule itself matches names in either case).
+A one-letter option's name is shown with its alias, `-q (--q)`, and a one-letter unknown option gets no similar-name suggestion (kbt's `search -Q x` was `--q`).
+. *Smaller fixes.*
+Decided 2026-12-12 (round-19 feedback): `version(Supplier<String>)` sets what `-V` prints everywhere.
+`cards -i r -depth 2`, where `-d` is `--depth`, was `--depth: must be an integer, got "epth"` and `"2": is not expected`; now `-depth: did you mean --depth?`.
+An unknown option of the root is worded as a command's: `cardui -v` is `-v: is not a parameter of cardui; the options are --help, --version` (was `Unknown option "-v"`); `RoundElevenFeedbackTest` and `RoundTwelveFeedbackTest` changed (`--hlp: is not a parameter of xweb; did you mean --help?`, was `Unknown option "--hlp"; did you mean --help?`).
+`RoundNineteenFeedbackTest` holds the repros of round 19 and runs those of rounds 13 to 18 with them.
+. *One check for `-h` and `-V`, everywhere.*
+Decided 2026-12-12 (round-20 feedback): rounds 17 to 19 refused some spellings in some places, and each place had its own gaps, all of them exit 0 without doing what was typed: adir's `reviewMark -r T -c a.txt -Vo failed` and `-o failed -Vn fix`, `listDir -p T -V=true`, `-V=true listDir` printed the version; `--help=false listDir -p T` and `-hV listDir -p T` the root's help; kbt's `search -Vq ana`, `-hq ana`, `-q ana -hl 5`, `-h5`, `-hfoo`, backstart-mock's `grant … -hq 2`, xweb's `place … -h2` the help; `serve -h 0.0.0.0`, `mcp -h x` called the handler, which printed its help; `help search -q x` printed the help of search; `kbt -h search` the root's help.
+Now one check runs before parsing, on the root, a group, an operation, `help <command>` and every extra command, before its handler: help or the version where that is all that was asked (alone; `-h` last or before another option; `-h <command>` on the root or a group, which is that command's help), else `BAD_ARGUMENT` (see <<help-version>>).
+It is public as `helpOrVersionMisuse(command, args)`, for the applications that parse `serve` or `mcp` themselves (backstart-mock's `helpOrVersionWithWords` and the like can go).
+`RoundNineteenFeedbackTest` changed: `serve --port 1 -V` with a handler that takes words is `BAD_ARGUMENT` and the handler is not called (round 19 gave it the words); `cards -i r -dpth 2` is `-dpth: did you mean --depth?` (see below).
+`RoundTwentyFeedbackTest` holds the repros of round 20 and runs those of round 19 with them.
++
+Rejected: `-h` before a word being help where the word is a value the command takes (`grant … -h 2`): the rule would need the exceptions rounds 17 to 19 had, and an agent that typed it meant something else.
+Rejected: `search -q -h` as help: `-q` waits for its value, and `-q -V` was already an error; both are `--q: needs a value`.
+. *A value attached with `=` is the value.*
+Decided 2026-12-12 (round-20 feedback): `--query=-n`, `--value=-x`, `--text=-V` were `needs a value`, so a value that starts with `-` could not be given at all.
+A value attached to its option, with `=` or to a short option (`-q-n`), is now taken as it is; a word of its own that looks like an option is still refused, `--query -n` with `; to give "-n" as its value, write --query=-n` where `-n` is no option and like none (see <<attached-values>>).
+. *Smaller fixes.*
+Decided 2026-12-12 (round-20 feedback): `usageError(command, word, knownOptions)` never suggests the word typed (a handler's `--port` without its value was `did you mean --port?`).
+`-lim 5`, where `-l` is `--limit`, is `-lim: did you mean --limit?` (was `--limit: must be an integer, got "im"`), and `-dee`, where `-d` is the switch `--deep`, `-dee: did you mean --deep?` (was `-ee: is not a parameter …`): where the short option does not take the rest, the word is compared with the options' names, as `-depth` is since round 19.
+The examples of the one-letter rule hold on the real xweb (`completePath -Q src` → `-q (--query)`); `setColor -C red` and `setLayout -L grid` were blocked there by `cancel`'s `-c` and `log`'s `-l`.
+`version(Supplier)` is not used for MCP's `serverInfo.version`, which stays the API's version: the MCP servers are built without the runner, and joining them would be new API for little.
+. *A hint names an option or a form only where following it works.*
+Decided 2026-12-12 (round-21 feedback): kbt's `serve --write=true` was told `give the value as a word of its own: --write true`, which the switch `--write` refused again; `readDoc -p x --format=-text` was told `write --format=-text`, what was typed.
+`usageError(command, word, knownOptions, switches)` knows which options are switches: `--write=true` is `--write takes no value: --write`, `--write=false` `--write takes no value; leave it out`, `--port=8080` as round 15 said.
+`usageError(command, word, knownOptions)`, which cannot know, gives no form: `--write=true: the form --write=<value> is not taken` (`RoundFifteenFeedbackTest` changed to pass the switches); both forms stay, source compatible.
+A handler's `--` is `"--": is not expected; serve takes no positional arguments` (was `--: is not a parameter of serve`).
+The runner's `--format` takes an attached value, and the `write --x=-v` hint is given only where the option takes the word and the form is not what was typed (see <<attached-values>>).
++
+Rejected: a known-options map from name to kind, which would replace the list every handler passes; the list of switches beside it is enough, and the three-argument form stays as it is.
+. *Help asked for once, help that wins, and what else round 21 found.*
+Decided 2026-12-12 (round-21 feedback; see <<help-version>>): `-h -h`, `--help --help` and `-h --` are help; `help -h <command>` is that command's help; `-help` is `did you mean --help?`; `-h <command> --opt` is worded as `help <command> --opt`; `Try` lines name the command the message names.
+A trailing `-h` is help whatever else is wrong on the line, one rule where picocli had two (help for `--limit=abc -h`, an error for `--wait=no -h`); rejected: the error for both, since the person asked for help and gets nothing done either way, and the help shows what the values may be.
+`-v` alone is told `-V (--version)` only where no option of the API is `v`; `--h2` is told `--h 2` (see <<hints>>); `--text -V` is told `write --text=-V`; `--viewBox -10,0,100,100` is a value.
+`RoundTwentyFeedbackTest` changed: `-h listDir -p T` is `"-p": is not expected; help takes the name of a command only: adir help listDir`, and `search -q -h` adds `; to give "-h" as its value, write --q=-h`; `RoundNineteenFeedbackTest` changed: `cardui -v` is told `-V (--version)`.
+The `-H` examples of <<help-version>> are checked against the real adir (every command with `-H` has the free-text `--search`). `RoundTwentyOneFeedbackTest` holds the repros of round 21.
+. *The note after a free-text value is removed.*
+Decided 2026-12-12 (round-22 feedback): the note `a value with spaces must be quoted as one word` (round 17) was followed into wrong writes and `NOT_FOUND` by three projects: bcard `set -i X -k prio B` (`-v B` meant) wrote a junk line, adir `reviewMark -r T -c a.txt ok` (`-o ok` meant) recorded a verdict on a file that does not exist, backstart-mock `checkout -t demo random 0.5` (`--outcome random`), kbt `search -q Alice node` (`--kind node`), adir `findFiles -r T a` (`--query` missing).
+As with round 17's quote hint, the rule is removed, not narrowed.
+Decided 2026-12-12 (round-22 feedback): no hint after a free-text value. Such a word is `"B": is not expected; set takes no positional arguments`, and no other hint is given on the line; the option hints rounds 16 and 17 removed there stay removed, since they were wrong where the word was the rest of the value (`send_message --target bob --text hi now` → `--priority now`).
+Lost, where the repros meant them: `--result ok`, `--kind node`, `--outcome random`; a missing hint is cosmetic, a wrong one is not.
+The enum hint `a value with spaces must be quoted as one word: --pinned 'not pinned'`, where the words make one of the enum's values exactly, stays: following it works and gives the value typed.
+Rejected: keeping the note without the words "quoted as one word", or only where no other option could take the word; each was a patch of a rule that names no option and still steers to one. Rejected too: letting the one-word and line rules apply after a free-text value, which brought back the hints rounds 16 and 17 had found wrong.
+. *The runner's `--json` takes `true` and `false`.*
+Decided 2026-12-12 (round-22 feedback): `--json yes` was told `give --json or --json=false`, and `--json=false` was refused (`takes no value`).
+Of the two ways to make this consistent, `--json` (and `--output-json`) now takes `=true` and `=false`, and `true` or `false` as the next word, as an operation's switch does (`--dryRun=false`); `--json=false` is JSON not asked for, so `--json=false --format text` is fine; `--json=yes` is `must be true or false, got "yes"; give --json or --json=false`.
+Its help line reads `--json[=<bool>]`, as a switch's.
+Rejected: never suggesting `=false` for the runner's switches only, which keeps two kinds of switch apart for no gain.
+. *Smaller fixes, round 22.*
+Decided 2026-12-12 (round-22 feedback):
+`helpOrVersionMisuse(null, ["help", "-h", "layout"])` is empty, as `run` shows layout's help (it refused it).
+A whole command line as one argument, `bcard "issues -r"`, is `Unknown operation "issues -r"; the command and its options are separate words: bcard issues -r` (was `did you mean issues?`, which drops the options); no suggestion where the first word is no command.
+`usageError(command, word, knownOptions[, switches])` with a known option and no `=` is `--port: is given more than once; give it once` (was `--port: is not a parameter of serve`); `--` is `"--": is not expected`, and adds `serve takes no positional arguments` only for an extra command marked `takesNoArguments`, where the runner knows it (round 21 said it for every handler).
+`--format -text` is `--format: needs a value` alone (see <<attached-values>>).
+The `-v` examples of <<help-version>> hold: the real cardui's `layout -v` is `--view`, so `cardui -v` gets no hint.
+Changed tests: `RoundSeventeenFeedbackTest`, `RoundSixteenFeedbackTest`, `RoundNineFeedbackTest`, `RoundSevenFeedbackTest` (no note), `RoundSixteenFeedbackTest` (`--json=false` is taken), `RoundTwentyOneFeedbackTest` (a handler's `--`). `RoundTwentyTwoFeedbackTest` holds the repros of round 22.
+. *A switch is told the form its yes or no meant.*
+Decided 2026-12-12 (round-23 feedback): `--json off`, `--json no` and `--delete no` were told `give --json or --json=false`, the form that was not meant first.
+Now a no is `give --delete=false, or leave it out` (`give --color=false` alone where the switch is on by default, where leaving it out is a yes), a yes `give --delete`, for every switch of an operation and the runner's `--json` and `--output-json`, after the word (`--delete no`) and attached (`--delete=no`, `must be true or false, got "no"; give --delete=false, or leave it out`); a word that is neither keeps both forms.
+`usageError(command, word, knownOptions, switches)` says it of a handler's switch: `serve --write yes` is `"yes": is not expected; --write is a switch; give --write`, a no `leave it out`; only where the word is on the command line once, right after the switch.
+. *An option and its value in one word; `--p` for `-p`.*
+Decided 2026-12-12 (round-23 feedback; cosmetic, see <<hints>>): `bcard issues "--status open"` is `the option and its value are separate words: --status open` where the rest is a value of the option; `listDir --p T` is `did you mean -p (--path)?` where `-p` is not given and takes `T`.
+The REST and MCP share of round 23 (no missing parameter for an unknown argument, a lone string with the separator refused, text that is no JSON) is in link:argument-validation.adoc#feedback-23[argument validation].
+Changed tests: `RoundSixteenFeedbackTest`, `RoundSeventeenFeedbackTest` (whose cases `RoundEighteenFeedbackTest` runs too), `RoundTwentyTwoFeedbackTest` (a yes is told `give --json`), `RoundNineFeedbackTest`, `RoundSevenFeedbackTest` (no missing parameter for an unknown argument), `RoundThreeFeedbackTest` (a lone string with the separator). `RoundTwentyThreeFeedbackTest` holds the repros of round 23.
+. *Lists that split: trimmed items, a value with no item.*
+Decided 2026-12-12 (round-24 feedback): the items of a list option that splits are trimmed, `-d "a.txt=off, docs=off"` is `a.txt=off` and `docs=off`, `-H "java, dir"` `java` and `dir`, `--prio "A, B"` `A` and `B` (was `--prio: must be one of A, B; got " B"`, and `-H` hid the type `" dir"`, which none is).
+A value that is not empty and has no item, `--prio=,`, `--prio=,,`, `--prio " , "`, is `--prio: has no item, got ","` (picocli made it an empty list, which did nothing and exited 0).
+A trailing separator stays accepted (`--prio A,` is `A`); the empty value, `--prio=`, and an empty item before another, `--prio ,A`, are judged by the item type as before (`must be one of A, B; got ""`).
+REST's query, header and cookie values split the same way; see link:argument-validation.adoc#feedback-24[argument validation].
+. *Never an option given already.*
+Decided 2026-12-12 (round-24 feedback): `grant --plan team --plann basic` is `--plann: is not a parameter of grant; the options are …`, not `did you mean --plan?`, which would give `--plan` twice; an option that takes one value only, a list may be given again, and one there only by its default is not given.
+. *Cosmetic, round 24.*
+Decided 2026-12-12 (round-24 feedback): `usageError(command, word, knownOptions, switches, words)` takes the words of the command line, for a handler that runs before `run` (kbt reads `serve` and `mcp` in `main`): the four-argument form looks at the last `run`'s words, which there are none, so `serve --write yes` got no switch form; with the words it is `"yes": is not expected; --write is a switch; give --write`.
+An object or array option given `@file`, where @-files are off, is `--filter: must be an object, got "@filter.json"; @-files are not read`; not where `expandAtFiles(true)`, where picocli leaves an @-file it cannot read as it is.
+JSON text with a key twice, `--filter '{"status": "open", "status": "done"}'`, is `--filter.status: is given more than once` (picocli's parser kept the last).
+Changed test: `RoundSevenFeedbackTest` (a body that gives `path` does not get `pth` told `did you mean path?`). `RoundTwentyFourFeedbackTest` holds the repros of round 24.
+. *JSON text that goes on after its value.*
+Decided 2026-12-12 (round-25 feedback): JSON text for an object, array or `anyType()` option holds one value: `--json '{"email":"x"},{"firstName":"Y"}'` is `--json: has more after its JSON value (column 14)` and `-p '[…] […]'` the same (the parser read the first value and dropped the rest, exit 0); white space after the value is fine.
+`anyType()` JSON text with a key twice, adir's `saveLenses -c '{"lenses":[],"lenses":[{"name":"x"}]}'`, is `--config.lenses: is given more than once` (exit 0 before); text that is no JSON stays text.
+REST and MCP refuse the same; see link:argument-validation.adoc#feedback-25[argument validation].
+. *Suggestions for very short words.*
+Decided 2026-12-12 (round-25 feedback): what was typed with two characters or fewer is suggested only another case (`--size xl` → `XL`) or a swap of its two (`LX` → `XL`): `bcard issues --size xs` was `did you mean XL?`, the opposite size.
+A suggestion that needs a substitution needs fewer edits than half of what was typed (`rad` → `red` stays).
+Option names share `Suggestions` with values and are decided the same: `--al` is no longer told `--all` (`--alll` is).
+What differs only in case is named alone: `Issues` → `issues`, not also `issue`.
+. *An empty item; another separator.*
+Decided 2026-12-12 (round-25 feedback; cosmetic): `--status=open,,done` is `--status[1]: must be one of open, done; got an empty item` (was `--status: …; got ""`); `--status ,A` the same at `[0]`; the empty value, `--status=`, as before.
+`--status "open done"` and `--status "open; done"`, for a list that splits at `,`, add `; to give several, separate them with ","`, only where every part is an item.
+Changed tests: `RoundFourFeedbackTest` (`--alll`, not `--al`, is told `--all`), `RoundTwentyFourFeedbackTest` (`--prio ,A` says `--prio[0]: …; got an empty item`). `RoundTwentyFiveFeedbackTest` holds the repros of round 25.
+. *The other case of a short alias, where another option of the letter takes the value.*
+Decided 2026-12-12 (round-26 feedback; see <<hints>>): `-P` is told `-p (--path)` only where no other option of the operation whose name starts with `p`, in any case, is not given and takes the value; else no hint.
+kbt's `set … -P /data/x` was `did you mean -p (--path)?`, though `--pointer`, required and not given, takes `/data/x` as well.
+`-N 5` → `-n (--limit)`, `-F` → `-f (--focus)`, `-Q` → `-q (--query)`, `-G` → `-g (--repo)` stay where no such option is there; an option of the whole API counts (xweb's `setColor -C red` is no hint, as `--call` takes `red`).
+A blank value of a `notBlank()` option with a pattern, `keysBind -w "  "`, is `--word: must not be blank` alone (round-26, cosmetic).
+The REST and MCP share of round 26 (an array's JSON text as the lone string of a list that `acceptSingle()`) is in link:argument-validation.adoc#feedback-26[argument validation].
+Changed test: `RoundEighteenFeedbackTest` (`setColor -C red` is no hint; with `--call` given it is `-c (--color)`). `RoundTwentySixFeedbackTest` holds the repros of round 26.
+. *A list option given the JSON text of an array.*
+Decided 2026-12-12 (round-27 feedback): a list option whose items are scalars (strings, numbers, booleans; not arrays, objects or `anyType()`) given a value that `JsonText.STRICT` reads as exactly one JSON array is refused, `BAD_ARGUMENT`, rule `type`, nothing run: `--items: is the JSON text of an array; give each item as its own --items (--items a.txt --items docs)`, for a list that splits `…, or separate them with commas (--items a.txt,docs)`.
+adir's `historyForget -r T -i '["a.txt"]'` and `-i '["a.txt","docs"]'` exited 0 and forgot nothing (one item, the text itself, or the halves `["a.txt"` and `"docs"]`); `itemTypes -i '["a.txt","docs"]'` looked up the halves.
+This reverses round 26's "the CLI is unchanged": agents that read the array schema of REST or MCP use the CLI as well and type the array; a value that is one array's JSON text is never a file name or a word that was meant.
+The example is given only where it works: every element a scalar the item type takes, none empty or starting with `-`, and for a list that splits none with the separator or space around it (then neither example); `[]` gets none.
+Text that is no single JSON array (`[WIP] title`, `[1] [2]`) is one item as before; the check is made on each value as typed, before it is split, whichever occurrence of the option it is, and also with `--items=[…]`.
+. *`--help` and `--version` only where they would work.*
+Decided 2026-12-12 (round-27 feedback; see <<help-version>>): an unknown option similar to `--help` or `--version` is told `did you mean --version?` only where it is the only word after the command's path and has no `=value`: kbt's `search -p KB -q alice --versions a=1` and `--versions=a=1` were told `--version`, which refuses other words. `search --versions`, `--versio` and `help --hlp` are still told; `usageError(command, word, …)` of a handler the same, by the words it is given (none known: no such suggestion).
+`-help` (round 21) is unchanged: it is told `--help` where `--help` in its place would be help.
+. *Another command's alias, for the other case of a short alias.*
+Decided 2026-12-12 (round-27 feedback; see <<hints>>): for `-N` → `-n (--limit)`, another command's alias of the letter blocks the hint where it is in the case typed (`-N`), and in the other case (`-n`) only where this command has its option too; the round-26 rule (no other option of the letter not given that takes the value) stays.
+adir's `findFiles -N 5` was no hint, as `-n` is `--note` in other commands, though the docs of round 26 said `-n (--limit)`; it is `-n (--limit)` now, as `findFiles` has no `--note`.
+Changed tests: `RoundTwentySixFeedbackTest` (`historyForget --items '["a.txt"]'` is refused, was one item), `RoundTwentyFeedbackTest` (on its xweb model, without an API-wide `--call`, `setColor -C red` is `-c (--color)` and `setLayout -L grid` `-l (--layout)`; were no hint).
+The REST and MCP share of round 27 is in link:argument-validation.adoc#feedback-27[argument validation]. `RoundTwentySevenFeedbackTest` holds the repros of round 27.
+. *A split part that is an array's JSON text; the hint names every item.*
+Decided 2026-12-12 (round-28 feedback): for a list that splits, a value of which a part is the JSON text of an array (`-i '["a.txt"],["docs"]'`, `-i 'x,["docs"]'`), or that reads as JSON values separated by commas of which one is an array (`'["a","b"],["c"]'`), is refused as a whole array's text is (round 27): `--items: is the JSON text of an array; give each item as its own --items (--items a.txt --items docs), or separate them with commas (--items a.txt,docs)`.
+adir's `historyForget -r T -i '["a.txt"],["docs"]'` exited 0.
+The example names the items of every value given to the option, in order: `-i b -i '["a.txt"]'` is `(--items b --items a.txt), or separate them with commas (--items b,a.txt)`; it was `(--items a.txt)`, which dropped `b`.
+With one item in all, `or separate them with commas (--items a.txt)`, the same example again, is left out (cosmetic).
+Near-JSON text (`'[a.txt]'`, `"['a.txt']"`, `'["a.txt",]'`) is an item as before: such text can be a value, and no hint about it would be provably right.
+. *`--version=<value>` beside a similar option.*
+Decided 2026-12-12 (round-28 feedback; see <<help-version>>): `--version=<value>`, `--version <value>`, `--help=<value>` and `--help <value>` on a command that has exactly one option similar to it (`--versions`), not given unless a list, that takes the value, is `--version: did you mean --versions?`, `BAD_ARGUMENT`: kbt's `merge … --version=people.kbase.cj.json=x` was `--version shows the version and takes no other words: kbt --version`.
+Where that option does not take the value (`merge --version=x`, `--versions` wanting `name=version`), or there is none, the refusal is as before.
+. *A remote answer that is not this API's; an invalid base URL.*
+Decided 2026-12-12 (round-28 feedback; see link:api-wide-errors.adoc#remote-not-this-api[API-wide errors]): a CLI on a `RemoteRestExecutor` for an API defined in code exits 1, `BAD_RESPONSE`, `http://localhost:18281 is not this API: POST /api/operations/users answered 404 text/plain …`, where a plain-text 404 was the operation's declared `NOT_FOUND`, exit 2; `localhost:18283` as the base URL is `UNREACHABLE`, naming it, without a `--help` line (was `BAD_ARGUMENT`).
+Changed test: `RoundTwentySevenFeedbackTest` (`historyForget -r T -i '["a.txt"]'` no longer offers `or separate them with commas (--items a.txt)`).
+The REST and MCP share of round 28 is in link:argument-validation.adoc#feedback-28[argument validation]. `RoundTwentyEightFeedbackTest` holds the repros of round 28.

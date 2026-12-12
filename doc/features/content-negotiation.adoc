@@ -171,16 +171,20 @@ The import does the reverse, which closes the content-negotiation gap of the rou
 [[cli]]
 == CLI
 
-* The CLI offers the declared formats and, always, `text`: the view for people.
+* The CLI offers the declared formats and `text`, the view for people, where uni-api renders the result from its value (a declared text view, else the generic `key: value` lines and tables).
+A result the operation writes itself in each of its formats, a Markdown report or a PDF, has no value to show as text: the CLI offers only its declared formats, and with one of them no `--format` at all; `--format text` is then told `--format: is not a parameter of report (the result has one format, markdown, so there is no --format option); …`.
+Decided 2026-12-11 (round-7 feedback); before, `text` was offered always, and asked the executor for a format it does not write.
 * `--format <name>` chooses one, with the names as completion candidates and the default in `--help`.
 * `--json` is shorthand for `--format json`.
 Unlike `gh --json fields`, it takes no field list; field selection is a separate feature.
 * Without `--format`, as `gh` does: when uni-api renders the default format, the text view, aligned with a header row on a terminal and tab-separated without one in a pipe.
 So `orders` shows a table, `orders | sort` gets lines, and `orders --json | jq` gets JSON.
+An empty table is no line at all in a pipe, so that `orders | wc -l` counts 0; on a terminal its header, or `(none)` where the columns are not known (decided 2026-12-11, round-9 feedback; before, one empty line in a pipe).
 When the operation produces its default format itself, a Markdown report say, that format.
 * A binary format is not written to a terminal: the CLI exits with 2 and a hint to redirect, as `curl` does.
 In a pipe it goes to the byte stream under standard output.
-* An operation parameter named `format` or `json` keeps its name: the option is then `--output-format`, and there is no `--json`.
+* An operation parameter named `format` or `json` keeps its name: the options are then `--output-format` and `--output-json`.
+Until the second round of downstream feedback (decided 2026-12-11) a parameter `json` removed the `--json` shorthand without a replacement; see link:cli-customisation.adoc#commands[CLI customisation].
 * A failed operation exits with its error's exit code; an unknown format is a usage error, exit code 2.
 
 The runner needs to know whether its output is a terminal, and where bytes go.
@@ -192,9 +196,30 @@ The runner needs to know whether its output is a terminal, and where bytes go.
 * A result is JSON text by default, not `toString()`; a string result is its text, without JSON quotes.
 * If the result has more than one format, the tool gets an optional `format` argument, an enum of their names, described in `inputSchema`.
 It is `output_format` when the operation has a parameter named `format`, and it is not passed to the operation.
+* A result with one format, JSON for most, gets no `format` argument: there is nothing to choose, and the CLI's text view, which makes two formats of one on the CLI, is not offered to MCP.
+A client that sends `format` anyway is told so with the unknown argument, the note before the list of parameters: `format: is not a parameter of listDir (the result has one format, json, so there is no format argument); the only parameter is path`.
+Decided 2026-12-11 (round-6 feedback): documented, not changed; an argument that can only say `json` would be noise in every tool's schema.
+Decided 2026-12-11 (round-7 feedback): a `format` that names the one format, by name or media type in any case (`"json"`, `"application/json"`), is dropped without a word, since it asks for what the tool answers anyway; it is still not in the schema. Any other value is reported as above. The note came after the list before.
+A tool without a result says so: `(purge has no result, so there is no format argument)`.
+On a tool without parameters the note follows `which takes none` as a sentence of its own: `format: is not a parameter of ping, which takes none; the result has one format, json, so there is no format argument` (decided 2026-12-11, round-9 feedback; the note sat between `ping` and `, which takes none`). The CLI's `which takes no options` the same.
+Since round 34 one wording with parameters or without: the note in parentheses after the clause, `format: is not a parameter of ping, which takes none ("yaml" is not available: the result has one format, json (application/json))` (decided 2026-12-12, round-34 feedback; see link:argument-validation.adoc#feedback-34[argument validation]).
+* A request that is not JSON is `-32700` `Parse error: the request is not valid JSON (line 1, column 2)`: where, not the parser's message, which named Jackson's classes and options (decided 2026-12-11, round-9 feedback).
+* So the three agree on what exists: REST and MCP offer the declared formats; the CLI adds its text view only where there is a value to view.
+REST has no `format` query parameter: `POST /api/operations/search?format=yaml` is told `format: is a query parameter, which POST /api/operations/search does not read; choose the result format with the Accept header: application/json, application/yaml` (round 7, see link:api-wide-errors.adoc#decisions[API-wide errors]).
+Where the result has one format, it says so: `?output_format=json` on a text-only operation is `"json" is not available: the result has one format, text (text/plain)` (decided 2026-12-11, round-8 feedback).
+* `text/plain` is offered on REST, and `text` on MCP, only where an operation declares `Formats.TEXT`; the CLI offers its text view wherever uni-api renders the result. Most operations declare JSON only, so a text view is in practice the CLI's (wording of the 2.1.0 changelog decided 2026-12-11, round-8 feedback).
+* A `format` that is none of the result's is a violation like any other, `format: must be one of json, yaml; got "jsn"; did you mean json?`, in the one `BAD_ARGUMENT` with the arguments' violations (round 6; before, it hid them).
 * `image/*` formats become `image` content, other binary formats an embedded `resource` with a `blob`.
-* With MCP protocol 2025-06-18, JSON results can also go into `structuredContent`, with the result type as `outputSchema`.
-uni-api still speaks 2024-11-05; that upgrade is its own task.
+* With MCP protocol 2025-06-18, JSON results also go into `structuredContent`, with the result type as `outputSchema` where it declares properties.
+`structuredContent` satisfies that schema: a property the result type does not require is left out where its value is `null`, in nested objects and arrays too, since the schema writes it as its type without `null` (shannon's channel, `"description": null` against `{"type": "string"}`, failed a validating client). A property of `anyType()`, whose schema allows `null`, and a required one keep it; the text content is the result as rendered, unchanged.
+Decided 2026-12-11 (round-9 feedback). Rejected: writing every optional property as nullable (`["string", "null"]`), which says what the declaration does not, and an `allowNull` on properties, a change of the model for what "not there" already says.
+Decided 2026-12-11 (round-10 feedback): the rule holds for every structured rendering of a result, not only `structuredContent`: REST's `/api/operations/*` and an operation's own route, the CLI's `--json`, YAML and NDJSON, and MCP's text content (which is now the same JSON as `structuredContent`) leave a `null` optional property out (`ResultRenderer.withoutOptionalNulls`).
+REST answered shannon's channel with `"description": null` while the live OpenAPI said `{"type": "string"}`; shannon worked around it with a `withoutNulls` of its own, which it can drop.
+One approach on every transport, and this one rather than nullable schemas: "not there" is what an optional property already means in the model, in OpenAPI and in JSON Schema; writing each one as `["string", "null"]` would change every schema of every API and the clients generated from them, give two ways to say one thing, and still be wrong for a client that reads `null` as a value.
+A required property keeps its `null` (the executor's breach, not hidden), as does a property of `anyType()`, whose schema allows `null`, and one the type does not declare; CSV, TSV and the text view are unchanged (an absent and a `null` cell look alike there).
+The JSON of the `ApiDefinition` model is not touched.
+Checked with networknt against the live `/openapi.json` and the exported document (`RoundTenFeedbackTest`).
+uni-api speaks 2024-11-05, 2025-03-26 and 2025-06-18 and answers the version the client asks for (`McpSession`); see the 2.1.0 changelog.
 
 [[streaming]]
 == Streaming

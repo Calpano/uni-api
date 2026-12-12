@@ -37,10 +37,21 @@ public record ResultOutput(String mediaType, @Nullable String text, byte @Nullab
      */
     public static ResultOutput of(Operation op, ResultFormat format, @Nullable Object value, ApiDefinition def,
                                   ResultRenderer.Audience audience) {
+        return of(op, format, value, def, audience, null);
+    }
+
+    /**
+     * {@link #of(Operation, ResultFormat, Object, ApiDefinition, ResultRenderer.Audience)} for output in {@code
+     * charset}, which the JSON of nested values in a rendered table or fields view is escaped for
+     * ({@link ResultRenderer#escapedFor}). Decided 2026-12-12 (round-33 feedback).
+     */
+    public static ResultOutput of(Operation op, ResultFormat format, @Nullable Object value, ApiDefinition def,
+                                  ResultRenderer.Audience audience, java.nio.charset.@Nullable Charset charset) {
         if (value instanceof Rendered r) return content(r.mediaType(), r.content());
         if (format.producer() == Producer.RENDERER) {
             String text = ResultRenderer.render(Formats.renderingOf(format.mediaType()), value,
-                    op.result() != null ? op.result().type() : null, def, audience);
+                    op.result() != null ? op.result().type() : null,
+                    op.result() != null ? op.result().textView() : null, def, audience, charset);
             return new ResultOutput(format.mediaType(), text, null);
         }
         if (value instanceof InputStream in) {

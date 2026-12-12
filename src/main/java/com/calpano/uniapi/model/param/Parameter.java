@@ -13,4 +13,11 @@ public sealed interface Parameter permits NamedParameter, PositionalParam {
     @Nullable ParameterSource source();
     @Nullable ParameterBinding binding();
     boolean allowNull();
+    /**
+     * The value the executor gets when the caller does not give this parameter, as a JSON value ({@code String},
+     * {@code Number}, {@code Boolean}, {@code List}, {@code Map}); {@code null} for none. Else the type's
+     * {@link ParameterType#defaultValue()} applies. A parameter with a default need not be given. On the CLI,
+     * whose executor gets text, the default arrives as its text.
+     */
+    default @Nullable Object defaultValue() { return null; }
 }

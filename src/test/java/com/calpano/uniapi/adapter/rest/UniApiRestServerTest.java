@@ -1,5 +1,6 @@
 package com.calpano.uniapi.adapter.rest;
 
+import com.calpano.uniapi.executor.ApiErrorsExecutor;
 import com.calpano.uniapi.executor.HelloWorldExecutor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -78,5 +79,38 @@ class UniApiRestServerTest {
                 .build();
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).isEqualTo(404);
+        assertThat(response.body()).contains("\"code\":\"UNKNOWN_OPERATION\"");
+    }
+
+    // ── Errors resolved against the declarations ──────────────────────────────
+
+    private HttpResponse<String> postErrors(UniApiRestServer s, String op, String body) throws Exception {
+        return client.send(HttpRequest.newBuilder()
+                .uri(URI.create("http://" + LOOPBACK + ":" + s.port() + "/api/operations/" + op))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void aReturnedErrorWithoutStatusTakesItFromTheDeclaration() throws Exception {
+        UniApiRestServer s = new UniApiRestServer(new ApiErrorsExecutor()).start(LOOPBACK, 0);
+        try {
+            HttpResponse<String> missing = postErrors(s, "missing", "{\"name\":\"x\"}");
+            assertThat(missing.statusCode()).isEqualTo(404);
+            assertThat(missing.body()).contains("\"code\":\"NOT_FOUND\"");
+            assertThat(missing.body()).contains("No thing x");
+
+            HttpResponse<String> crash = postErrors(s, "crash", "{}");
+            assertThat(crash.statusCode()).isEqualTo(500);
+            assertThat(crash.body()).contains("\"code\":\"INTERNAL_ERROR\"");
+            assertThat(crash.body()).contains("boom");
+
+            HttpResponse<String> odd = postErrors(s, "odd", "{}");
+            assertThat(odd.statusCode()).isEqualTo(418);
+            assertThat(odd.body()).contains("\"code\":\"ODD\"");
+        } finally {
+            s.stop();
+        }
     }
 }

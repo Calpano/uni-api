@@ -71,6 +71,17 @@ public class ModelBuilder {
 
     public static OperationResultBuilder result(ParameterType type)                  { return new OperationResultBuilder(type); }
     public static OperationErrorBuilder  error(String code, String message)          { return new OperationErrorBuilder(code, message); }
+    /**
+     * An error like {@code base}, with its code, HTTP status, exit code and category, and another message:
+     * {@code error(StandardErrors.INTERNAL_ERROR, "Internal error").exitCode(3).build()}.
+     */
+    public static OperationErrorBuilder  error(OperationError base, String message) {
+        OperationErrorBuilder b = new OperationErrorBuilder(base.code(), message);
+        b.httpStatus = base.httpStatus();
+        b.exitCode = base.exitCode();
+        b.category = base.category();
+        return b;
+    }
     public static OperationBuilder       operation(String name)                      { return new OperationBuilder(name); }
     public static OperationGroupBuilder  group(String name)                          { return new OperationGroupBuilder(name); }
     public static ApiDefinitionBuilder   api(String name, String version)            { return new ApiDefinitionBuilder(name, version); }
@@ -88,6 +99,7 @@ public class ModelBuilder {
         private final ParameterType  type;
         private final List<ResultFormat> formats = new ArrayList<>();
         private boolean              streaming              = false;
+        private @Nullable TextView   textView               = null;
 
         private OperationResultBuilder(ParameterType type) { this.type = type; }
         /** Adds a format; the first one added is the default. See {@link Formats}. */
@@ -95,8 +107,10 @@ public class ModelBuilder {
         /** Adds the format for a media type: rendered by uni-api if it can, else written by the operation ({@link Formats#of}). */
         public OperationResultBuilder format(String mediaType)          { return format(Formats.of(mediaType)); }
         public OperationResultBuilder streaming(boolean v)              { streaming   = v;               return this; }
+        /** How the result looks to a person, on the CLI and as text; see {@link TextView}. */
+        public OperationResultBuilder textView(TextView v)              { textView    = v;               return this; }
         public OperationResult build() {
-            return new OperationResultImpl(type, List.copyOf(formats), streaming);
+            return new OperationResultImpl(type, List.copyOf(formats), streaming, textView);
         }
     }
 
@@ -127,10 +141,19 @@ public class ModelBuilder {
         private @Nullable String          path        = null;
         private List<Callback>            callbacks   = new ArrayList<>();
         private boolean                   deprecated  = false;
+        private final List<String>        withoutParams = new ArrayList<>();
+        private final List<String>        withoutErrors = new ArrayList<>();
 
         private OperationBuilder(String name) { this.name = name; }
         public OperationBuilder description(String v)      { description = v; return this; }
         public OperationBuilder param(Parameter v)         { params.add(v);   return this; }
+        /**
+         * Several parameters at once, in this order: a group that several operations share, such as
+         * {@code static final List<Parameter> VIEW = List.of(...)} and {@code .params(VIEW)}.
+         */
+        public OperationBuilder params(List<? extends Parameter> v) { params.addAll(v); return this; }
+        /** {@link #params(List)} for these parameters. */
+        public OperationBuilder params(Parameter... v)     { return params(List.of(v)); }
         public OperationBuilder result(OperationResult v)  { result      = v; return this; }
         public OperationBuilder error(OperationError v)    { errors.add(v);   return this; }
         public OperationBuilder auth(AuthScheme v)         { auth        = v; return this; }
@@ -142,9 +165,29 @@ public class ModelBuilder {
         public OperationBuilder callback(Callback v)       { callbacks.add(v); return this; }
         public OperationBuilder deprecated()               { deprecated  = true; return this; }
         public OperationBuilder deprecated(boolean v)      { deprecated  = v; return this; }
+        /** Leaves out the API-wide parameter of this name ({@link ApiDefinitionBuilder#param(Parameter)}). */
+        public OperationBuilder withoutParam(String name)  { withoutParams.add(name); return this; }
+        /**
+         * Leaves out the API-wide error of this code ({@link ApiDefinitionBuilder#error(OperationError)}):
+         * the operation cannot raise it, and help and OpenAPI do not list it for the operation.
+         */
+        public OperationBuilder withoutError(String code)  { withoutErrors.add(code); return this; }
+        /** {@link #withoutError(String)} for the code of this error, as declared with the API. */
+        public OperationBuilder withoutError(OperationError error) { return withoutError(error.code()); }
+        /** {@link #withoutError(String)} for each of these codes. */
+        public OperationBuilder withoutErrors(String... codes) {
+            for (String code : codes) withoutError(code);
+            return this;
+        }
+        /**
+         * Leaves out every API-wide error: the operation raises only its own and the standard ones. Kept as
+         * {@value Operation#ALL_API_ERRORS} in {@link Operation#withoutErrors()}.
+         */
+        public OperationBuilder withoutApiErrors()         { return withoutError(Operation.ALL_API_ERRORS); }
         public Operation build() {
             return new OperationImpl(name, description, List.copyOf(params), result,
-                    List.copyOf(errors), auth, httpMethod, path, List.copyOf(callbacks), deprecated);
+                    List.copyOf(errors), auth, httpMethod, path, List.copyOf(callbacks), deprecated,
+                    List.copyOf(withoutParams), List.copyOf(withoutErrors));
         }
     }
 
@@ -176,6 +219,9 @@ public class ModelBuilder {
         private List<ServerInfo>     servers     = new ArrayList<>();
         private @Nullable ContactInfo contact    = null;
         private @Nullable LicenseInfo license    = null;
+        private List<OperationError> errors      = new ArrayList<>();
+        private final List<Parameter> params     = new ArrayList<>();
+        private com.calpano.uniapi.validation.@Nullable Validation validation = null;
 
         private ApiDefinitionBuilder(String name, String version) { this.name = name; this.version = version; }
         public ApiDefinitionBuilder description(String v)   { description = v;      return this; }
@@ -188,20 +234,45 @@ public class ModelBuilder {
         public ApiDefinitionBuilder server(String url)      { return server(new ServerInfo(url, null)); }
         public ApiDefinitionBuilder contact(ContactInfo v)  { contact = v;          return this; }
         public ApiDefinitionBuilder license(LicenseInfo v)  { license = v;          return this; }
+        /**
+         * An error any operation can raise; an operation's own error of the same code wins. Declaring a
+         * {@link StandardErrors standard} code changes its exit code or message.
+         */
+        public ApiDefinitionBuilder error(OperationError v) { errors.add(v);        return this; }
+        /**
+         * A parameter every operation takes, such as a call id: a flag, single or list parameter bound to
+         * query, header or cookie (or not bound). An operation's own parameter of the same name wins, and
+         * {@link OperationBuilder#withoutParam(String)} leaves it out. See {@link ApiDefinition#params()}.
+         */
+        public ApiDefinitionBuilder param(Parameter v)      { params.add(v);        return this; }
+        /**
+         * How a server of this API checks arguments; executors default to it ({@code IExecutor.validation()}),
+         * and a {@code RemoteRestExecutor} checks on the client side by it. See {@link ApiDefinition#validation()}.
+         */
+        public ApiDefinitionBuilder validation(com.calpano.uniapi.validation.Validation v) { validation = v; return this; }
         /** Registers a named type, to be referenced with {@link ParamBuilder#typeRef(String)}. */
         public ApiDefinitionBuilder type(String typeName, ParameterType v) {
             if (types.putIfAbsent(typeName, v) != null)
                 throw new IllegalArgumentException("Type '" + typeName + "' is already defined");
             return this;
         }
-        /** @throws IllegalArgumentException if a {@link TypeRef} names no registered type, or references only loop */
+        /**
+         * @throws IllegalArgumentException if a {@link TypeRef} names no registered type, or references only
+         *                                  loop; if the API or an operation declares one error code twice, or
+         *                                  a standard error code with another HTTP status; if an API-wide
+         *                                  parameter is positional, bound to path or body, or named twice; if
+         *                                  an operation leaves out a parameter or error the API does not declare
+         */
         public ApiDefinition build() {
             ApiDefinition def = new ApiDefinitionImpl(name, version, description,
                     List.copyOf(operations), List.copyOf(groups), List.copyOf(auth),
                     List.copyOf(resources), List.copyOf(prompts), types,
-                    List.copyOf(servers), contact, license);
+                    List.copyOf(servers), contact, license, List.copyOf(errors), List.copyOf(params), validation);
+            checkParams(def);
+            checkErrors(def);
             checkTypeRefs(def);
             checkFormats(def);
+            checkTextViews(def);
             HttpPaths.check(def);
             return def;
         }
@@ -277,6 +348,50 @@ public class ModelBuilder {
         }
     }
 
+    // ── Checks ────────────────────────────────────────────────────────────────
+
+    /** No code twice on one level, and no standard code with another HTTP status; see {@link ErrorLookup#checkLevel}. */
+    static void checkErrors(ApiDefinition def) {
+        ErrorLookup.checkLevel("API '" + def.name() + "'", def.errors());
+        List<Operation> ops = new ArrayList<>();
+        collectOperations(def.operations(), def.groups(), ops);
+        Set<String> apiCodes = new HashSet<>();
+        for (OperationError e : def.errors()) apiCodes.add(e.code());
+        for (Operation op : ops) {
+            ErrorLookup.checkLevel("Operation '" + op.name() + "'", op.errors());
+            for (String code : op.withoutErrors()) {
+                if (code.equals(Operation.ALL_API_ERRORS)) continue;
+                if (StandardErrors.isStandard(code))
+                    throw new IllegalArgumentException("Operation '" + op.name() + "' leaves out the standard error "
+                            + code + "; uni-api raises standard errors for every operation");
+                if (!apiCodes.contains(code))
+                    throw new IllegalArgumentException("Operation '" + op.name() + "' leaves out error " + code
+                            + ", which the API does not declare");
+            }
+        }
+    }
+
+    /** API-wide parameters are named, not bound to path or body, and unique; operations leave out only those. */
+    static void checkParams(ApiDefinition def) {
+        Set<String> names = new HashSet<>();
+        for (Parameter p : def.params()) {
+            String where = "API parameter '" + p.name() + "'";
+            if (p instanceof PositionalParam)
+                throw new IllegalArgumentException(where + " is positional; an API-wide parameter must be named");
+            if (p.binding() == ParameterBinding.PATH || p.binding() == ParameterBinding.BODY)
+                throw new IllegalArgumentException(where + " is bound to " + p.binding()
+                        + "; an API-wide parameter goes in the query, a header or a cookie");
+            if (!names.add(p.name())) throw new IllegalArgumentException(where + " is declared twice");
+        }
+        List<Operation> ops = new ArrayList<>();
+        collectOperations(def.operations(), def.groups(), ops);
+        for (Operation op : ops)
+            for (String name : op.withoutParams())
+                if (!names.contains(name))
+                    throw new IllegalArgumentException("Operation '" + op.name() + "' leaves out parameter '" + name
+                            + "', which is no API-wide parameter");
+    }
+
     // ── Type reference check ──────────────────────────────────────────────────
 
     /** Every {@link TypeRef} anywhere in {@code def} must resolve to a type. */
@@ -297,6 +412,20 @@ public class ModelBuilder {
         }
     }
 
+    /** A declared text view must fit its result type: a table needs an array of objects, columns need properties. */
+    static void checkTextViews(ApiDefinition def) {
+        List<Operation> ops = new ArrayList<>();
+        collectOperations(def.operations(), def.groups(), ops);
+        for (Operation op : ops) {
+            OperationResult result = op.result();
+            if (result == null || result.textView() == null) continue;
+            String problem = TextViews.whyNot(result.textView(), result, def);
+            if (problem != null)
+                throw new IllegalArgumentException("Operation '" + op.name() + "' cannot have text view "
+                        + result.textView().kind().name().toLowerCase(java.util.Locale.ROOT) + ": " + problem);
+        }
+    }
+
     private static void collectOperations(List<Operation> ops, List<OperationGroup> groups, List<Operation> into) {
         into.addAll(ops);
         for (OperationGroup g : groups) collectOperations(g.operations(), g.nested(), into);
@@ -305,6 +434,7 @@ public class ModelBuilder {
     static void checkTypeRefs(ApiDefinition def) {
         List<ParameterType> roots = new ArrayList<>(def.types().values());
         collectTypes(def.operations(), def.groups(), roots);
+        collectParamTypes(def.params(), roots);
         Set<ParameterType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         Deque<ParameterType> todo = new ArrayDeque<>(roots);
         while (!todo.isEmpty()) {
@@ -321,18 +451,22 @@ public class ModelBuilder {
 
     private static void collectTypes(List<Operation> ops, List<OperationGroup> groups, List<ParameterType> into) {
         for (Operation op : ops) {
-            for (Parameter p : op.params()) {
-                switch (p) {
-                    case SingleParam s     -> into.add(s.type());
-                    case ListParam l       -> into.add(l.itemType());
-                    case PositionalParam q -> into.add(q.type());
-                    default                -> { }
-                }
-            }
+            collectParamTypes(op.params(), into);
             if (op.result() != null) into.add(op.result().type());
             for (Callback cb : op.callbacks()) collectTypes(List.of(cb.payload()), List.of(), into);
         }
         for (OperationGroup g : groups) collectTypes(g.operations(), g.nested(), into);
+    }
+
+    private static void collectParamTypes(List<Parameter> params, List<ParameterType> into) {
+        for (Parameter p : params) {
+            switch (p) {
+                case SingleParam s     -> into.add(s.type());
+                case ListParam l       -> into.add(l.itemType());
+                case PositionalParam q -> into.add(q.type());
+                default                -> { }
+            }
+        }
     }
 
     // ── Jackson mixins ────────────────────────────────────────────────────────
@@ -349,7 +483,8 @@ public class ModelBuilder {
         @JsonSubTypes.Type(value = BlobTypeImpl.class,      name = "blob"),
         @JsonSubTypes.Type(value = StreamInTypeImpl.class,  name = "streamIn"),
         @JsonSubTypes.Type(value = StreamOutTypeImpl.class, name = "streamOut"),
-        @JsonSubTypes.Type(value = TypeRefImpl.class,       name = "ref")
+        @JsonSubTypes.Type(value = TypeRefImpl.class,       name = "ref"),
+        @JsonSubTypes.Type(value = AnyTypeImpl.class,       name = "any")
     })
     private interface ParameterTypeMixin {}
 

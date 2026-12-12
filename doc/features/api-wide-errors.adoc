@@ -1,0 +1,629 @@
+= API-wide errors
+:toc:
+:toclevels: 2
+
+Status: implemented in 2.1.0. Decisions taken 2026-12-11, see <<decisions>>; the second round of downstream feedback added <<client-errors>> and items 15 to 19.
+
+An error is declared per operation today.
+Many errors are not about one operation: bad input, a missing permission, a server that is down, a bug.
+This document designs errors that an API declares once and every operation can raise, and gives uni-api's own error codes a declaration too.
+
+[[evidence]]
+== What the upgrades showed
+
+Every project on uni-api declares its errors as constants and attaches most of them to nearly every operation:
+
+[cols="1,1,3"]
+|===
+|Project |Operations |Errors attached per operation
+
+|adir, adir-render
+|about 80
+|`BAD_REQUEST` 81 times, `FORBIDDEN` 74, `IO_ERROR` 74, `NOT_FOUND` 55 (`AdirApi.java`)
+
+|kbase-tool
+|18
+|`IO_ERROR` 17, `NOT_FOUND` 17, `BAD_REQUEST` 15; `READ_ONLY` and `CONFLICT` 8 each (`KbtApi.java`)
+
+|xweb
+|15
+|`BAD_REQUEST` 9, the other four 8 each (`XwebApi.java`)
+
+|cardui
+|9
+|`INTERNAL` 9, `BAD_REQUEST` 6 (`CardApi.java`)
+
+|backcard
+|7
+|`BAD_REQUEST`, `NOT_FOUND`, `IO_ERROR` 6 each (`BcardApi.java`)
+
+|backstart-mock
+|all
+|`op()` adds `BAD_REQUEST` to every operation, so that a remote 400 keeps exit code 3 (`control/ControlApi.java`)
+|===
+
+The repetition is not only noise.
+An operation that forgets `.error(BAD_REQUEST)` still fails with it, but a CLI on `RemoteRestExecutor` then exits with 1 instead of 2 or 3, because the executor maps a remote error only against the operation's own errors (`RemoteRestExecutor.declaredError`).
+
+Two more cases have no place to declare at all:
+
+* backstart-mock turns `UNREACHABLE` into `NOT_RUNNING` with exit code 5 (`control/RemoteControl.java`).
+No operation declares `NOT_RUNNING`; it appears in no help and no spec.
+* cardui declares `INTERNAL` with exit code 3, and adir `IO_ERROR` with 3.
+When an executor throws, uni-api answers its own `INTERNAL_ERROR`, and the API cannot give it exit code 3.
+
+Published specs share errors the same way.
+Of the test specs, `spotify.yaml` has 97 operations, and every one refers to `#/components/responses/Unauthorized`, `Forbidden` and `TooManyRequests`.
+`influxdb-oss.yaml` refers to `GeneralServerError` 95 times, from most operations but not all.
+
+[[before]]
+== What there is today
+
+* `OperationError` has `code`, `message`, `httpStatus`, `exitCode` and `category`; `ErrorCategory` supplies a default status and exit code (`model/core/OperationError.java`, `ErrorCategory.java`).
+* Only `Operation.errors()` holds errors. `ApiDefinition` and `OperationGroup` have none.
+`ApiDefinition.auth()` is the one API-wide default that an operation overrides (`Operation.auth()`): the precedent for this design.
+* The adapters use the error the executor returns, as it is: REST answers `{"code", "message"}` with `resolvedHttpStatus()` (`UniApiRestServer.respond`), the CLI prints `Error [CODE]: message` and exits with `resolvedExitCode()` (`UniApiCliRunner`, line 168), MCP returns a tool result with `isError` (`McpHandler`, line 166).
+A declaration is never consulted when an error is raised.
+* uni-api raises codes that nothing declares:
++
+[cols="2,1,3"]
+|===
+|Code |Answer today |Where
+
+|`UNKNOWN_OPERATION` |REST 404 |`UniApiRestServer`, `POST /api/operations/{name}`; MCP says `Unknown tool` without a code
+|`BAD_ARGUMENT` |REST 400 |native routes, a value that does not convert (`ArgumentParser`)
+|`NOT_ACCEPTABLE` |REST 406 |content negotiation
+|`INTERNAL_ERROR` |REST 500 |the executor threw; the CLI lets picocli print a stack trace, MCP answers JSON-RPC `-32700 Parse error`
+|`RESULT_FORMAT` |REST 500, MCP |the result could not be written in the format
+|`UNREACHABLE` |503 category |`RemoteRestExecutor`, no answer
+|`BAD_RESPONSE` |500 category |`RemoteRestExecutor`, an answer it cannot read
+|===
+* `OpenApiExporter` writes one response per error, keyed by status, with the message as description (line 214).
+The code is lost, and of two errors with one status the last wins.
+`OpenApiSpecGenerator` (the live `/openapi.json`) does the same, and adds 406 and 400 by hand.
+* `OpenApiImporter` makes an error `HTTP_nnn` of each 4xx and 5xx response, skips `default` (line 391), and follows a `$ref` into `components/responses` without remembering it.
+
+[[goals]]
+== Goals
+
+* An API declares an error once, and every operation can raise it.
+* uni-api's own errors are declared constants, documented, and the same on every transport.
+* Every consumer of errors sees one list per operation: the remote mapping, CLI help, OpenAPI, MCP.
+* An API can give a built-in error its own exit code.
+* Additive: JSON written by 2.0 reads unchanged, an API without API-wide errors behaves as before.
+
+Not in scope: an error body beyond `{"code", "message"}` (problem details, per-error schemas), and OpenAPI `default` responses.
+
+[[design]]
+== Design
+
+[[model]]
+=== Model
+
+[source,java]
+----
+interface ApiDefinition {
+    ...
+    /** Errors any operation can raise; an operation's own error of the same code wins. */
+    List<OperationError> errors();
+
+    /** The operation's own errors, then the API's, then the standard ones; one per code. */
+    default List<OperationError> errorsOf(Operation op) { ... }
+
+    /** The error declared for this code where the operation can see it, or null. */
+    default @Nullable OperationError errorOf(Operation op, String code) { ... }
+
+    /** The raised error, with what it leaves null taken from the declaration of its code. */
+    default OperationError resolveError(Operation op, OperationError raised) { ... }
+}
+----
+
+The builder:
+
+[source,java]
+----
+api("adir", "2.1.0")
+    .error(BAD_REQUEST).error(FORBIDDEN).error(IO_ERROR)
+    .error(error(StandardErrors.INTERNAL_ERROR, "Internal error").exitCode(3).build())
+    .operation(operation("ls")...error(NOT_FOUND).build())
+----
+
+In JSON, `errors` is a list on the API object, as on an operation, and absent when empty.
+`ApiDefinitionImpl` reads a missing `errors` as an empty list, as it does for `types` and `servers`.
+
+Groups get no errors (decision 2).
+A group is the shape of the CLI command tree (see link:original-paths.adoc#model[original paths]); in OpenAPI it is a tag, which has no responses.
+None of the projects has an error that belongs to a group: kbase-tool's `READ_ONLY` belongs to its write operations, which are not one group.
+`OperationGroup.errors()` can be added later without changing the lookup.
+
+[[lookup]]
+=== Lookup and clashes
+
+The effective errors of an operation are, by code: the operation's own, then the API's, then the standard ones.
+The first level that declares a code wins, as `Operation.auth()` wins over `ApiDefinition.auth()`.
+An override is the point, not a mistake: adir's `NOT_FOUND` says "No such directory", and an operation may say "No such issue" with the same code.
+
+`build()` rejects:
+
+. Two errors with one code on one level, API or operation.
+. An API or operation error with the code of a standard error and another HTTP status.
+A 406 that is not `NOT_ACCEPTABLE` would contradict what the REST server does.
+Exit code and message may differ; that is what an API overrides.
+
+[[resolve]]
+=== Raising an error
+
+The adapters resolve the error an executor returns against the declarations before they answer:
+
+[source,java]
+----
+OperationError resolved = def.resolveError(op, failure.error());
+----
+
+A field the returned error leaves null (`httpStatus`, `exitCode`, `category`) comes from the declaration of its code; the message stays the returned one.
+So an executor can return `error("NOT_FOUND", "No directory /x").build()` and still exit with the declared code.
+uni-api's own errors go through the same call, which is how cardui's exit code 3 reaches `INTERNAL_ERROR`.
+
+The REST server, the CLI, MCP and `RemoteRestExecutor` call it.
+`RemoteRestExecutor.declaredError` matches by code over `errorsOf(op)`, then by status level by level: the first level with any error of that status decides, if it has exactly one.
+So adir's API-wide `BAD_REQUEST` maps a remote 400 to exit code 2, and backstart-mock drops the line in `op()`.
+
+[[remote-not-this-api]]
+Decided 2026-12-12 (round-28 feedback): the match by status is kept for a spec given as text (`new RemoteRestExecutor(openApiSpec, …)`), which any server may serve.
+For an API defined in code (the `ApiDefinition` constructors), which a uni-api server serves, a 4xx answer without a `{"code": …}` body, and an `UNKNOWN_OPERATION` answer for an operation the definition has, did not come from this API: they are `BAD_RESPONSE`, exit 1, `http://localhost:18281 is not this API: POST /api/operations/users answered 404 text/plain 404 page not found` (the body's start, on one line, at most 120 characters).
+backstart-mock's `BACKSTART_MOCK_URL=<its own control face> users -t maps` exited 2 with the declared `NOT_FOUND`, "no such user", as if the user did not exist.
+A 5xx without such a body, which a gateway in front of the API may answer for it, is matched by status as before.
+Decided 2026-12-12 (round-29 feedback), extending it: for an API defined in code, a `BAD_ARGUMENT` whose `details` show that the server checks another declaration is `BAD_RESPONSE` too: one of the validator's checks (`required`, `type`, …; not an executor's `invalid`) about a parameter the client's operation does not have, or `is not a parameter` (`unknown`) about one it has. bcard's definition against cardui's server, `cards {}`, was `ids: is required`, where bcard's `cards` has no `ids`; now `http://127.0.0.1:8080 is not this API: POST /api/operations/cards answered 400 BAD_ARGUMENT: ids: is required`.
+A `405` or `501` without a `{"code": …}` body at `POST /api/operations/{name}`, which every uni-api server takes, is `is not this API` as well, whatever the definition came from.
+An HTML page in an error answer is told by its `<title>` (`502 Bad Gateway`; `HTTP 503` where it has none), not the whole page; another body without a code by its start, on one line, at most 120 characters.
+A `NO_ROUTE` answer to `POST /api/operations/{name}` from a base URL whose path ends in `/api` adds `; leave /api out of the base URL` (`No route at POST /api/api/operations/cards; leave /api out of the base URL`): the server is uni-api, and its route is `/api/operations` below the base.
+
+A base URL that is not an absolute `http` or `https` URL with a host (`localhost:18283`), or none at all, is `UNREACHABLE`, `Cannot call "localhost:18283": the base URL must be an http:// or https:// URL with a host`; it was `BAD_ARGUMENT`, `Cannot build the request for users: …`, with the CLI's `--help` line, as if the arguments were at fault.
+
+An executor may still return a code that nothing declares (decision 5).
+`RemoteRestExecutor` relays whatever a server sends, and shannon builds codes at run time (`ShannonExecutor.failure`).
+Such an error is answered as today, from its own fields.
+
+[[standard]]
+=== Standard errors
+
+A class `StandardErrors` holds uni-api's codes as `OperationError` constants:
+
+[cols="2,1,1,3",options="header"]
+|===
+|Code |HTTP |Exit |Raised when
+
+|`UNKNOWN_OPERATION` |404 |2 |REST and MCP: no operation of that name
+|`BAD_ARGUMENT` |400 |2 |an argument is missing, of the wrong type, or invalid
+|`NOT_ACCEPTABLE` |406 |2 |no format the caller accepts
+|`INTERNAL_ERROR` |500 |1 |the executor threw
+|`RESULT_FORMAT` |500 |1 |the result could not be written in the chosen format
+|`UNREACHABLE` |503 |1 |`RemoteRestExecutor`: no answer
+|`BAD_RESPONSE` |502 |1 |`RemoteRestExecutor`: an answer it cannot read
+|===
+
+`BAD_ARGUMENT` is the code the native routes answer since 2.0.0.
+link:argument-validation.adoc[Argument validation], also in 2.1.0, raises it too, rather than add `INVALID_ARGUMENT`: one code for one cause (decision 4).
+So do a malformed JSON body on the REST routes and a request `RemoteRestExecutor` cannot build (before: Javalin's 500, and `BAD_REQUEST`).
+`BAD_RESPONSE` moves from 500 to 502, which is what a server relaying a bad upstream answer means.
+
+They always apply; an API does not declare them to get them.
+It declares one only to change its exit code or message.
+
+[[bad-argument]]
+==== `BAD_ARGUMENT` or a project's `BAD_REQUEST`?
+
+Decided 2026-12-11 (from downstream feedback):
+
+* `BAD_ARGUMENT` is for arguments that break the declaration, and for what an executor finds wrong with one argument or their combination that the declaration cannot say (`from` must be before `to`, a reference to a file that does not exist as an argument's form).
+An executor returns it with `ExecutionOutcome.badArgument(message)`, or `badArgument(parameter, message)` to name the parameter, which REST lists in `details`; `StandardErrors.badArgument(message)` is the bare error.
+It answers as validation does: 400, exit 2, unless the API declares `BAD_ARGUMENT` otherwise.
+* A project's own code, such as `BAD_REQUEST`, `CONFLICT` or `READ_ONLY`, is for a well-formed request the state of the system refuses: the item is locked, the name is taken.
+A caller that reads `BAD_ARGUMENT` knows to fix its call; one that reads `CONFLICT` knows that the same call may succeed later.
+* A project that used `BAD_REQUEST` for both moves argument problems to `BAD_ARGUMENT` and keeps `BAD_REQUEST`, if at all, for the rest.
+
+[[without-error]]
+==== Leaving out an API error
+
+Decided 2026-12-11 (from downstream feedback): `operation(..).withoutError(code)` removes an API error from one operation, for an operation that cannot raise it (a `health` that never answers `NOT_FOUND`).
+The code must be one of the API's errors; a standard error cannot be left out, since uni-api raises it itself.
+`errorsOf(op)`, the CLI help, the OpenAPI responses and `RemoteRestExecutor`'s status matching leave it out; JSON has `withoutErrors`, and the importer of a uni-api document gives it back from the operation's responses.
+
+The adapters change where they raise these codes today without one:
+
+* The CLI catches an executor that throws and answers `INTERNAL_ERROR`, instead of picocli's stack trace.
+* MCP answers an unknown tool with `Error [UNKNOWN_OPERATION]`, and an executor that throws with `Error [INTERNAL_ERROR]` as a tool error, instead of JSON-RPC `Parse error`.
+
+[[without-all]]
+==== Leaving out several or all API errors
+
+Decided 2026-12-11 (round-2 feedback): `withoutErrors("IO_ERROR", "FORBIDDEN")` leaves out several, `withoutError(IO_ERROR)` takes the declared `OperationError` instead of its code, and `withoutApiErrors()` leaves out every API error, for an operation such as `health` that raises only its own and the standard ones.
+`withoutApiErrors()` is kept as `*` in `Operation.withoutErrors()` and in JSON (`"withoutErrors": ["*"]`), so that an API error added later stays out too; `Operation.leavesOut(code)` asks.
+The importer of a uni-api document gives it back as the list of codes the operation's responses do not mention, which means the same for that document.
+
+[[standard-defaults]]
+==== A standard code without a declaration
+
+Decided 2026-12-11 (round-2 feedback): an error whose code is a standard one resolves to that standard error's HTTP status and exit code where it says neither and has no category, also where nobody called `resolveError`.
+`StandardErrors.badArgument("…").resolvedExitCode()` is 2 and `resolvedHttpStatus()` 400; before, the fallback was 500 and 1.
+The order in `OperationError.resolvedHttpStatus()` and `resolvedExitCode()` is: the error's own field, its category's default, the standard error of its code, 500 and 1.
+A code that is not standard falls back to 500 and 1 as before.
+
+[[client-errors]]
+=== Errors only a client raises
+
+backstart-mock's control client turns `UNREACHABLE` into `NOT_RUNNING`, exit code 5, with a hint how to start the server.
+That error is not part of the API: the server never answers it, and it must appear in no OpenAPI document.
+Declaring it with `api(..).error(..)` put it there, and leaving it out left it out of the CLI help and gave it exit code 1.
+
+Decided 2026-12-11 (round-2 feedback): the executor declares it.
+
+[source,java]
+----
+interface IExecutor {
+    ...
+    /** Errors this executor raises itself on the client side, beyond what the API declares. */
+    default List<OperationError> clientErrors() { return List.of(); }
+    /** Standard codes this executor never raises, because it raises some of clientErrors() instead. */
+    default List<String> replacedErrors() { return List.of(); }
+
+    /** The definition's errorsOf(op), with clientErrors() and without replacedErrors(). */
+    default List<OperationError> errorsOf(@Nullable Operation op) { ... }
+    /** resolveError of the definition, also by clientErrors(). */
+    default OperationError resolveError(@Nullable Operation op, OperationError raised) { ... }
+}
+----
+
+* The lookup gains a level: the operation's errors, the API's, the executor's client errors, the standard ones.
+The API's declaration of a code wins over the client's, as a client cannot overrule its server; a client error wins over a standard one, so that a client can also give `UNREACHABLE` exit code 5 without replacing it.
+* REST, the CLI, MCP, `RemoteRestExecutor` (for its own `UNREACHABLE`, `BAD_RESPONSE` and `BAD_ARGUMENT`) and `Executors.validated` resolve through `IExecutor.resolveError`, so `error("NOT_RUNNING", "Start it with: mock start")` exits 5.
+* The CLI help lists the client errors and leaves out the replaced ones; a client error with a standard code is listed like a declared one.
+* `OpenApiExporter` and the live spec take the `ApiDefinition`, which has none of them.
+* On `IExecutor`, not only `RemoteRestExecutor`: a wrapper around a `RemoteRestExecutor`, as backstart-mock's `RemoteControl` may be, declares them the same way.
+A subclass that overrides `clientErrors()` replaces nothing of `RemoteRestExecutor`'s own: the CLI lists `UNREACHABLE` and `BAD_RESPONSE` for it unless `replacedErrors()` names them.
+
+Rejected: a field on the API definition marked "client only", which every writer of OpenAPI would have to know to skip; and a constructor argument of `RemoteRestExecutor`, which wrappers could not use.
+
+[[consumers]]
+=== Where the effective errors show
+
+CLI help::
+Each command's help ends with its exit codes, from `errorsOf(op)`, grouped by exit code:
+`2  BAD_REQUEST, BAD_ARGUMENT`.
+Picocli has `exitCodeListHeading` and `exitCodeList` for this.
+Decided 2026-12-11 (from downstream feedback): only the codes a command can produce.
+The operation's and the API's are listed; of the standard ones `BAD_ARGUMENT` and `INTERNAL_ERROR` always, `RESULT_FORMAT` for an operation with a result, `UNREACHABLE` and `BAD_RESPONSE` only when the executor is a `RemoteRestExecutor`, `UNKNOWN_OPERATION` only at the root, and `NOT_ACCEPTABLE`, which only REST raises, never unless declared.
+The root command lists the union of its commands' codes, and `UNKNOWN_OPERATION`.
+
+OpenAPI export::
+* A schema `components/schemas/Error`, `{code, message}`: the body the REST server writes, documented nowhere today.
+* Each API error and each standard error the server answers per operation (`BAD_ARGUMENT`, `NOT_ACCEPTABLE`, `INTERNAL_ERROR`, `RESULT_FORMAT`) becomes `components/responses/<CODE>`, with the `Error` schema and `code` restricted to that code.
+* An operation refers to them with `$ref`, so spotify's shape comes out: one declaration, a short reference per operation.
+* Where several effective errors share a status (`IO_ERROR` and `INTERNAL_ERROR` at 500), the operation gets one response for that status: the messages as description, `code` as an enum of the codes.
+That also ends today's silent last-wins.
+Decided 2026-12-11 (from downstream feedback): such a merged response is a component too, `components/responses/IO_ERROR_or_INTERNAL_ERROR`, written once per set of codes and status and referred to with `$ref` from every operation that has it, instead of one inline copy per operation; with 80 operations the copies made the document large.
+A name that would clash gets `_2`.
+The importer reads the codes back from the component as from an inline response.
+* The document lists the API's own codes in `x-uniapi-errors` at its root, so that the importer can tell API errors from standard ones.
+* `UNKNOWN_OPERATION`, `UNREACHABLE` and `BAD_RESPONSE` are not written per operation: the first belongs to `/api/operations/{name}` only, the others never come from the server itself.
+* `OpenApiExporter` and `OpenApiSpecGenerator` share the code that writes responses; the generator's hand-written 400 and 406 go.
+
+OpenAPI import::
+* An error takes its code from the `code` enum of its schema where there is exactly one, else `HTTP_nnn` as today.
+* The API's errors are the codes in `x-uniapi-errors`, when present.
+* Without it, a `components/responses` entry with a 4xx or 5xx status that every operation refers to becomes an API error, and leaves the operations.
+spotify then imports with three API errors; influxdb's `GeneralServerError`, missing from some operations, stays per operation.
+* Identical inline responses across operations are not merged: that is guessing, and a spec that means sharing says so with `$ref`.
+
+MCP::
+No change to tool descriptions: listing the API's errors in every tool repeats them for each of 80 tools, and an agent reads the code in the tool error anyway.
+The tool error text stays `Error [CODE]: message`.
+
+[[migration]]
+== What the projects would change
+
+* adir, adir-render, kbase-tool, xweb, backcard, cardui: move the common errors to `api(..).error(..)`, and delete most `.error(..)` lines.
+kbase-tool keeps `READ_ONLY` and `CONFLICT` on its write operations.
+* cardui and adir: declare `INTERNAL_ERROR` with exit code 3 if a crash should exit like `IO_ERROR`.
+* backstart-mock: `api(..).error(BAD_REQUEST)` replaces the line in `op()`; `NOT_RUNNING` becomes a client error of `RemoteControl` (`clientErrors()`, with `replacedErrors()` naming `UNREACHABLE`), so it shows in help and exits 5 without entering the server's OpenAPI (<<client-errors>>; an API error, as planned first, did enter it).
+The wrapper in `RemoteControl` stays: it supplies the hint in the message.
+
+Nothing changes for a project that does none of this.
+
+[[compatibility]]
+== Compatibility
+
+The model and builder change is additive, and 2.0 JSON reads unchanged.
+Observable changes, all for 2.1.0:
+
+* The CLI exits through `INTERNAL_ERROR` when an executor throws; the exit code stays 1 unless the API overrides it.
+* MCP answers a throwing executor with a tool error instead of a JSON-RPC error.
+* `BAD_RESPONSE` answers 502 instead of 500.
+* Exported OpenAPI has `components/responses`, an `Error` schema and `x-uniapi-errors`; operation responses become `$ref`s.
+
+[[testing]]
+== Testing
+
+* `ModelBuilderTest`: an API error, the lookup order, both rejections of <<lookup>>, JSON with and without `errors`.
+* `RemoteErrorsTest`: a remote 400 maps to an API-wide `BAD_REQUEST`; an operation's own code wins over the API's; status matching level by level.
+* `UniApiCliRunnerTest`: an executor that throws exits with an overridden `INTERNAL_ERROR` exit code; help lists exit codes.
+* `UniApiRestServerTest`, `McpStdioServerTest`: a returned error without exit code or status takes them from the declaration; MCP answers a throw and an unknown tool with codes.
+* `OpenApiRoundTripTest.Preserved`: API errors and codes survive export and import; two errors on one status both survive.
+* `OpenApiImporterTest`: spotify's three shared responses become API errors, influxdb's partial one does not.
+* `OpenApiMassRoundTripTest` keeps passing over all test specs.
+* `RoundTwoFeedbackTest`: standard codes resolve unresolved, `withoutErrors`/`withoutApiErrors`, `BAD_ARGUMENT` on operations without parameters, client errors in help and resolution but not in OpenAPI.
+
+[[alternatives]]
+== Alternatives considered
+
+Keep errors per operation, add a helper that attaches a list::
+It is what backstart-mock's `op()` does.
+It removes the typing, but not the forgetting, and an imported spec or a CLI help still cannot say "any operation".
+
+Group-level errors now::
+They would follow the same lookup, but no project has an error that fits a group, and OpenAPI has no place for them.
+
+Standard errors as an enum::
+An enum cannot carry a message or be overridden per API.
+`OperationError` constants are the type every consumer already takes.
+
+Reject an operation error whose code the API also declares::
+Safer against two meanings of one code, but it forbids the per-operation message that adir and backcard use for `NOT_FOUND`.
+
+Merge identical inline responses on import::
+It would find shared errors in more specs, and also invent some: two operations that both happen to say "Not found" at 404.
+
+[[decisions]]
+== Decisions
+
+Items 11 to 14 came from downstream feedback on 2.1.0 before its release, items 15 to 19 from its second round, items 20 and 21 from its third, items 22 to 24 from its fourth, items 25 and 26 from its fifth, items 27 to 29 from its sixth, items 30 to 32 from its seventh.
+
+. *Where do API-wide errors live?*
+Decided 2026-12-11: `ApiDefinition.errors()`, `api(..).error(..)`, `errors` in JSON, absent when empty.
+. *Do groups get errors?*
+Decided 2026-12-11: not now; no project needs them and OpenAPI has no home for them.
+. *A code declared on the operation and the API?*
+Decided 2026-12-11: the operation's wins, as for auth; two of one code on one level is a build error.
+A standard code with another HTTP status is a build error; another exit code or message is allowed.
+. *One code for bad arguments?*
+Decided 2026-12-11: `BAD_ARGUMENT`, already answered by the native routes since 2.0.0; the argument validation design uses it instead of `INVALID_ARGUMENT`.
+. *Undeclared errors from an executor?*
+Decided 2026-12-11: allowed and answered as today, without a warning; a declaration only fills what the returned error leaves null.
+. *Do the adapters resolve a returned error against the declarations?*
+Decided 2026-12-11: yes, through one `ApiDefinition.resolveError(op, error)`, used by REST, CLI, MCP and `RemoteRestExecutor`.
+. *How does OpenAPI carry them?*
+Decided 2026-12-11: `components/responses/<CODE>` with an `Error` schema and `$ref`s, one merged response where codes share a status, and `x-uniapi-errors` at the root.
+. *What does the importer treat as API-wide?*
+Decided 2026-12-11: `x-uniapi-errors`, else a component response that every operation refers to; no merging of inline responses.
+. *Do API errors appear in MCP tool descriptions?*
+Decided 2026-12-11: no.
+. *`BAD_RESPONSE` as 502?*
+Decided 2026-12-11: yes, in 2.1.0, with the other observable changes in <<compatibility>>.
+. *Can an operation leave out an API error?*
+Decided 2026-12-11 (from downstream feedback): yes, `withoutError(code)`, for API errors only (<<without-error>>).
+. *Merged responses inline or as components?*
+Decided 2026-12-11 (from downstream feedback): components, one per status and set of codes, referred to with `$ref`.
+. *Which exit codes does a command's help list?*
+Decided 2026-12-11 (from downstream feedback): only those it can produce; the root lists the union (<<consumers>>).
+. *`BAD_ARGUMENT` or `BAD_REQUEST`?*
+Decided 2026-12-11 (from downstream feedback): `BAD_ARGUMENT` for argument problems, with `ExecutionOutcome.badArgument` for executors; project codes for refusals by state (<<bad-argument>>).
+. *Does a standard code resolve without a declaration?*
+Decided 2026-12-11 (round-2 feedback): yes; `resolvedHttpStatus()` and `resolvedExitCode()` fall back to the standard error of the code before 500 and 1 (<<standard-defaults>>).
+. *Leaving out several or all API errors?*
+Decided 2026-12-11 (round-2 feedback): `withoutErrors(String...)`, `withoutError(OperationError)` and `withoutApiErrors()`, kept as `*` (<<without-all>>).
+. *Which operations document `BAD_ARGUMENT`?*
+Decided 2026-12-11 (round-2 feedback): every operation served at `POST /api/operations/{name}`, with or without parameters, since an unknown argument or a body that is no JSON object gets 400 there; and every operation with parameters.
+An operation with a path of its own and no parameters does not: its route reads nothing from the request that could be wrong, and ignores what else comes.
+That operation is also served at `POST /api/operations/{name}`, but neither document lists that route for it.
+The export, which writes an operation without a path at the path derived from its name, follows the same rule.
+. *Where do errors that only a client raises live?*
+Decided 2026-12-11 (round-2 feedback): on the executor, `IExecutor.clientErrors()` and `replacedErrors()`, resolved and listed by the adapters, never in the API definition or OpenAPI (<<client-errors>>).
+. *Where does a server's `BAD_ARGUMENT` go on a client?*
+Decided 2026-12-11 (round-2 feedback): `RemoteRestExecutor` reads its `details` back into an `ArgumentErrors`, so that the adapters in front show the violations in their own form, as for a local check.
+. *Is that `ArgumentErrors` resolved?*
+Decided 2026-12-11 (round-3 feedback): yes, `violations.resolvedBy(resolveError(op, violations))`, as `Executors.validated` and the adapters resolve their own.
+Before, a direct Java call to a `RemoteRestExecutor` (backstart-mock's `RemoteControl`, `grant --quantity 0`) got exit code 2 although the API declares `BAD_ARGUMENT` with exit 3; the CLI in front resolved it again and was right, the Java caller was not.
+. *A route the REST server does not have.*
+Decided 2026-12-11 (round-3 feedback): every answer of the server is the `{code, message}` error body, also where no operation is reached.
+A known path with another method (`GET /api/operations/about`, `DELETE /dirs` for a `GET /dirs` operation) is 405, code `METHOD_NOT_ALLOWED`, with an `Allow` header: `GET is not allowed on /api/operations/about; use POST`.
+A path no route matches is 404 `UNKNOWN_OPERATION`, `No operation at GET /api/nothing`, resolved as the API declares that code.
+Round 4 narrowed this to uni-api's own paths (decision 22).
+`METHOD_NOT_ALLOWED` is `UniApiRestServer.METHOD_NOT_ALLOWED`, not a `StandardErrors` constant: only REST raises it, about a route, never an executor, the CLI or MCP; so it is not listed per operation in OpenAPI.
+Round 5 made it a reserved code, `StandardErrors.METHOD_NOT_ALLOWED`, still not listed per operation (decision 25), and answers an unknown operation under `/api/operations/` with 404 whatever the method (decision 26).
+A `NotFoundResponse` an embedder's own route throws keeps its message, as `NOT_FOUND`.
+Before, Javalin answered `text/plain` `Not Found` and 404 for a wrong method too.
+
+. *Which 404s are `UNKNOWN_OPERATION`?*
+Decided 2026-12-11 (round-4 feedback): only those on uni-api's paths: under `/api/operations`, and near an operation's own path (the same first literal segment, or a similar path), `No operation at GET /vews; did you mean GET /views?`.
+Any other path is the host's: a neutral `404 NOT_FOUND`, `No route at GET /favicon.ico`, as the `{code, message}` JSON body where the client's `Accept` names JSON, as a small HTML page where it names `text/html` (a browser), else as plain text.
+A host that wants its own answer registers it, `UniApiRestServer.notFound(handler)`; its routes and static files are served as before.
+Round 3 made every unmatched path `UNKNOWN_OPERATION`, and `bcard serve` answered a browser's `GET /favicon.ico` with it.
+Rejected: leaving such a path to Javalin, whose default answer the round-3 decision replaced, and which an embedder cannot tell from uni-api's.
+Round 5 gave the neutral answer the code `NO_ROUTE` (decision 25).
+. *One wording for an unknown operation.*
+Decided 2026-12-11 (round-4 feedback): `Unknown operation "vew"; did you mean view?`, with a suggestion only for a similar name, at `POST /api/operations/vew`, in MCP's `tools/call` and on the CLI (`Suggestions.unknownOperation`).
+Before: `Operation not found: vew`, `Unknown tool: vew`, `Unknown command 'vew'`.
+. *`details` about several parameters.*
+Decided 2026-12-11 (round-4 feedback): such an entry has `parameters` (all), `parameter` (the first) and no `path`; an entry whose message names parameters with placeholders has `messageTemplate`. The `Error` schema documents both and requires `parameter`, `rule` and `message`. See link:argument-validation.adoc#feedback-4[argument validation].
+
+. *Which code says "no route"?*
+Decided 2026-12-11 (round-5 feedback): `NO_ROUTE`, 404, a reserved code of uni-api's: `StandardErrors.NO_ROUTE`, with `StandardErrors.METHOD_NOT_ALLOWED` (405) in `StandardErrors.ROUTES`.
+Round 4's neutral 404 said `NOT_FOUND`, the code adir, xweb and backstart-mock declare for "no such item"; a client that reads `NOT_FOUND` as "the directory does not exist" took a mistyped URL for a missing directory.
+The route codes are reserved as the standard codes are: `StandardErrors.byCode` and `isStandard` find them, so `build()` rejects one declared with another HTTP status (`error("NO_ROUTE", …).httpStatus(410)`), and an API may still declare one at its own status to change its message or exit code.
+They are not in `StandardErrors.ALL`: no operation raises them, so neither OpenAPI nor CLI help lists them per operation, and the neutral answer is not resolved against the API's declarations, since it is the host's.
+`NOT_FOUND` stays the projects' code; a `NotFoundResponse` an embedder's own route throws keeps it.
+Rejected: only documenting that `NOT_FOUND` is taken, which leaves the clash in every client; rejecting `NOT_FOUND` in projects, which breaks the code three projects use on purpose.
+. *A wrong method on uni-api's paths and on the host's.*
+Decided 2026-12-11 (round-5 feedback): `GET /api/operations/tenans`, an operation that does not exist, is `404 UNKNOWN_OPERATION` `Unknown operation "tenans"; did you mean tenants?`, as a `POST` to it is; before, the route `POST /api/operations/{name}` made it a 405, which told the caller to change the method of a call that cannot work with any.
+A known operation with another method stays `405 METHOD_NOT_ALLOWED` with `Allow`, in JSON.
+A 405 on a route of the host's (one the embedder added with `routes(..)`, not uni-api's spec, `/api/operations` or an operation's own path) is answered as the neutral 404 is, by `Accept`: the JSON body, a small HTML page for a browser, else plain text; the `Allow` header always.
+A path that looks like the operations route, `/api/operation/tenants` or `/api/operatons/tenans` (the first two segments similar to `api/operations`), is `UNKNOWN_OPERATION` with a suggestion, `No operation at GET /api/operation/tenants; did you mean POST /api/operations/tenants?`, instead of the host's `NO_ROUTE`.
+
+. *An operation's name as a path.*
+Decided 2026-12-11 (round-6 feedback): `GET /listDir`, the name of an operation without a route of its own, is `404 UNKNOWN_OPERATION` `No operation at GET /listDir; did you mean POST /api/operations/listDir?`, also for a similar name (`/listdir`); an operation with a route of its own is named by it (`GET /view` → `did you mean GET /views?`).
+Only a path of one segment is compared with the names; any other path stays the host's `NO_ROUTE`.
+. *Query parameters on `POST /api/operations/{name}`.*
+Decided 2026-12-11 (round-6 feedback): the route reads its arguments only from the JSON body, so in `STRICT` a query parameter is a violation, rule `unknown`, as an unknown property of the body is, and reported with the body's: `limit: is a query parameter, which POST /api/operations/search does not read; send it in the JSON body`.
+Before, `?limit=5` was silently ignored, and the call ran without it.
+`LENIENT` and `OFF` ignore them as before.
+An operation's own route keeps ignoring query parameters it does not declare: it is the route a browser, a link checker or a cache follows, and they add their own (`?_=1702…`, `?utm_source=…`); its path parameters are those of its template, so none can be unknown.
+Rejected: rejecting them on the native routes too, which would turn a harmless tracking parameter into a 400.
+. *A wrong method on uni-api's own paths.*
+Decided 2026-12-11 (round-6 feedback): a 405 (and a 404 `UNKNOWN_OPERATION` of the router) on uni-api's paths, `/openapi.json`, `/openapi.yaml`, `/api/operations` and below, and the operations' own routes, stays the `{code, message}` JSON body for every API client, also one that sends no `Accept` or `*/*`, and is a small HTML page only for a browser, whose `Accept` names `text/html` and no JSON.
+Answering by `Accept` as the host's routes do would have given plain text to the many JSON clients that send no `Accept` (`curl`, Java's `HttpClient`), which read `code` from the body.
+The MCP Streamable HTTP server answers `GET /mcp` with `405` and `Allow: POST, DELETE`, as the MCP specification asks of a server without an event stream (it was Javalin's 404, which a client may take for an expired session); its body is a JSON-RPC error whatever the `Accept`, since MCP clients read only the status.
+
+. *What a query parameter on `POST /api/operations/{name}` is told.*
+Decided 2026-12-11 (round-7 feedback): in `STRICT`, each still a violation of rule `unknown` (decision 28), now worded by what it is:
+** a parameter of the operation the body lacks, `?path=/x` with `{}`: `path: was sent as a query parameter; send it in the JSON body`, one violation, without `path: is required` besides;
+** a parameter the body has too: `path: is a query parameter, which POST /api/operations/readTree does not read; send it in the JSON body`, as before;
+** `format` or `output_format`, where the operation has no parameter of that name: `format: is a query parameter, which POST /api/operations/readTree does not read; choose the result format with the Accept header: application/json` (the result's media types), or `… readTree has no result to format`;
+** any other name, `?x=1`: what an unknown property of the body is told, `x: is not a parameter of readTree; the parameters are path, depth`, the parameters listed once per error (before: `send it in the JSON body`, advice for a parameter that does not exist).
+. *MCP on the REST server's port.*
+Decided 2026-12-11 (round-7 feedback): `UniApiRestServer.mcp("/mcp")` serves MCP's Streamable HTTP transport beside the REST routes, for the same executor; `McpStreamableServer.routes(config, path)` mounts it on any Javalin.
+Both behave as the standalone server: sessions (`Mcp-Session-Id`), the `MCP-Protocol-Version` header (unsupported: 400), `202` for a notification, `DELETE` ends a session, `GET` is `405` with `Allow: POST, DELETE`.
+So backstart-mock can drop its hand-written `/mcp` routes.
+`GET /mcp` from a browser (`Accept` with `text/html` and no JSON) is a small HTML page, as uni-api's other paths answer one (decision 29); MCP clients still get the JSON-RPC error.
+On the REST server the MCP path counts as uni-api's: a wrong method (`PUT /mcp`) is the `405 METHOD_NOT_ALLOWED` JSON body.
+`mcp(..)` rejects uni-api's own paths (`/openapi.json`, `/api/operations` and below).
+Rejected: a second Javalin on another port, which is what projects had and wanted to drop; an `McpStreamableServer` that takes a running `Javalin`, which Javalin 7 cannot add routes to after it is configured.
+. *Which interface a server binds.*
+Decided 2026-12-11 (round-7 feedback): `start(port)`, and `start(null, port)`, bind the loopback interface, `127.0.0.1`, in `UniApiRestServer`, `McpStreamableServer` and `McpSseServer` (`Hosts.LOOPBACK`); before, every interface.
+shannon started its MCP server with `start(port)` and so offered `send_message` to anyone on its network; a tool run on a laptop is the common case among the projects, and the MCP specification advises local servers to bind the loopback.
+A server meant for the network names its host, `start(Hosts.ALL_INTERFACES, port)` (`"0.0.0.0"`) or an address, and is told at `WARN` in the log that it is reachable from other machines.
+2.1.0 is not released, and the change fails safe: a deployed server that relied on the old default is unreachable from outside until it names its host, rather than a local one being reachable from outside without anyone noticing.
+Rejected: only a warning, which shannon's log would have shown and no one read; a required host argument, which would break every caller for a choice that has a safe answer.
+. *MCP sessions as the specification says.*
+Decided 2026-12-11 (round-8 feedback), for `McpStreamableServer` alone and mounted (`UniApiRestServer.mcp(..)`, `routes(config, path)`), after the 2025-03-26 and 2025-06-18 "Session Management":
+** a request that names a session the server does not know, or has ended (`DELETE`, a restart), is `404` with a JSON-RPC error without `id`, `Unknown or ended session; start a new one with initialize, without Mcp-Session-Id`, notifications included; the specification says a client that gets 404 initialises again. Before, the server answered `200` as if in a new session, so a client never learnt that its session was gone;
+** `initialize` gets a new session id, a random UUID, from the server, which ignores an `Mcp-Session-Id` the client sends with it and leaves any session of that id as it is. Before, it adopted the client's id, so whoever could make a client use an id could share its session (session fixation); the specification has the server assign it;
+** `DELETE` ends a known session (`200`); an unknown one is `404`, as for any request that names it; without the header `400`, since there is nothing to end (before, `200` in every case);
+** a request without the header is served, on the `MCP-Protocol-Version` it names or 2025-03-26: uni-api's sessions hold only the protocol version, so it is a server that does not require one, and the specification's `400` is for servers that do. Stateless clients, `curl` and the tests of the projects keep working.
+The SSE transport (2024-11-05) already assigned its session ids itself and answered an unknown `sessionId` with `404`; unchanged.
+Rejected: `400` for requests without a session, which would break every stateless client for no state worth protecting; `404` for `initialize` with an unknown id, which would block the one way to recover.
+. *`PUT /mcp` allows `POST` and `DELETE`.*
+Decided 2026-12-11 (round-8 feedback): on the REST server a wrong method on the MCP path is `405` with `Allow: POST, DELETE`; Javalin listed `GET`, whose route only answers `405`.
+. *The bind warning is for whoever runs the server, once.*
+Decided 2026-12-11 (round-8 feedback): `The REST server listens on all interfaces (0.0.0.0:8183): reachable from other machines; bind 127.0.0.1 to keep it local` (`Hosts.warning`); before, it ended `start(port) binds 127.0.0.1 only`, advice for the programmer that the person reading a container's log cannot act on.
+It is logged once per host and port: a container run showed it twice for one port, which a single `start` does not do (one `Hosts.bind` per start, checked); a server started again on the same port, after a failed attempt or a restart, or a host that calls `Hosts.bind` itself for the address it then passes to `start`, would. Port `0` picks a new port each time and is logged each time.
+. *Query parameters on the `POST` route: rule `location`, and one format.*
+Decided 2026-12-11 (round-8 feedback): a query parameter that is a parameter of the operation, `path: was sent as a query parameter; send it in the JSON body` or `… is a query parameter, which … does not read; …`, has rule `location` in `details` (was `unknown`, which it is not); an undeclared name keeps `unknown`.
+`format` or `output_format` on an operation whose result has one format says so: `?output_format=json` on a text-only operation is `"json" is not available: the result has one format, text (text/plain)`, and where it names that one, `the result has one format, json (application/json), so there is nothing to choose`; with several formats, the `Accept` header as before, after `"pdf" is not one of its formats` where it names none of them.
+. *Cross-site requests are refused.*
+Decided 2026-12-11 (round-9 feedback), for `UniApiRestServer` (every route, the host's own and WebSocket upgrades included), MCP's Streamable HTTP standalone and at `mcp(path)`, and the SSE transport (`CrossSiteGuard`).
+Binding the loopback (round 7) keeps other machines out, not a web page in the user's own browser: a cross-site `POST` with `Content-Type: text/plain` is a CORS "simple request", sent without asking, and none of the servers looked at `Origin` or `Host`; `curl -H 'Content-Type: text/plain' -H 'Origin: http://evil.example' http://127.0.0.1:PORT/api/operations/set -d '{…}'` answered 200 and wrote, as did MCP's `tools/call`.
+The MCP specification (2025-03-26, 2025-06-18) says servers must validate `Origin`, against DNS rebinding.
+Now, before any route:
+** `Origin`: none (curl, MCP clients, `HttpClient`, `RemoteRestExecutor`) passes; so do a loopback origin, `http://localhost:*`, `http://127.0.0.1:*`, `http://[::1]:*`, `*.localhost`, any port and either scheme, so that a Vite dev server on 5173 and its proxy work; the server's own origin (the `Host` the request was sent to), so that a UI the server serves works; and those of `allowedOrigins(..)`. Any other, `null` included, is `403 FORBIDDEN_ORIGIN`.
+** `Host`: a request that came in over the loopback interface (its local address is 127.0.0.1 or ::1, always so for a server bound to 127.0.0.1) by a name that is no loopback name and not in `allowedHosts(..)` is `403 FORBIDDEN_HOST`: a page whose DNS name was rebound to 127.0.0.1 is same-origin, and only its `Host` gives it away. Once `allowedHosts(..)` names any host, every request is held to them and the loopback names, whichever interface it came in on. A server bound to `0.0.0.0` without it answers any name that reaches it over the network, as a container reached by its service name needs (round 10: any but a DNS name with a dot, which is refused on every interface; see below).
+** `Content-Type` of `POST /api/operations/{name}`, `POST /mcp` and the SSE transport's `POST /mcp/message`: `application/json` or `application/*+json` for a body, else `415 UNSUPPORTED_MEDIA_TYPE`, so that a browser must ask (preflight) before it sends one cross-site; a `POST` with neither a body nor a type passes, for `curl -X POST` to an operation without arguments.
+An operation's own routes keep their media types (a text or binary body is theirs to take); the `Origin` and `Host` checks cover them.
+REST answers in the `{code, message}` body, MCP with a JSON-RPC error (`-32000`, `-32600` for 415) that has the request's `id` and `data.code`.
+`"*"` in either list turns that check off.
+The codes are reserved with the route codes (`StandardErrors.ROUTES`).
+Rejected: checking only when bound to the loopback, which a server mounted on someone else's Javalin cannot know and which leaves a server on `0.0.0.0` reached over the loopback open to rebinding (the local address of the request says what the bind address does not); rejecting every request with an `Origin` but no allow-list entry, which breaks the dev-server setups of cardui and shannon; requiring JSON on every `POST` route, which would reject operations whose body is text or binary; and a CORS configuration, which governs what a page may read, not what it may send.
+cardui's `CardServer.loopbackOnly` and shannon's `LoopbackOnly` did this per project; they can go (cardui keeps its loopback names on `0.0.0.0` with `allowedHosts("localhost")`).
+*Migration:* `curl -d '{…}'` sends `application/x-www-form-urlencoded`, now a 415 whose message says to use `curl --json` or `-H 'Content-Type: application/json'`; a reverse proxy on the same machine that passes its `Host` needs `allowedHosts(..)`; a UI on another origin needs `allowedOrigins(..)`.
+. *JSON-RPC errors of the transport answer the request's `id`.*
+Decided 2026-12-11 (round-9 feedback): the errors MCP over HTTP answers before a request is handled, an unknown session (`404`), an unsupported `MCP-Protocol-Version` (`400`), a refused origin or type (`403`, `415`), carry the `id` of the request where the body is one JSON-RPC request with an id; `null` for a notification, a batch and a body that does not parse, as JSON-RPC says. Before, always `null`, so that a client could not tell which request failed. The SSE transport's unknown `sessionId` is such an error (was the text `Session not found`).
+. *uni-api does not choose the logging provider.*
+Decided 2026-12-11 (round-9 feedback): `slf4j-simple` was a compile dependency, so every application that used uni-api got it, and a second provider made SLF4J warn and pick one. Now `slf4j-api` is the only logging dependency and `slf4j-simple` is for the tests. An application adds a provider; for MCP over stdio one that writes to standard error, since standard output is the protocol's (`slf4j-simple` does; `StdStreams.protect()` keeps a stray one off it anyway).
+The all-interfaces warning must not vanish with the provider: where SLF4J has none (its no-operation fallback), `Hosts` writes it to standard error as well, `WARN com.calpano.uniapi.adapter.Hosts - The REST server listens on all interfaces …`.
+Rejected: keeping `slf4j-simple` as an `optional` dependency, which Maven does not pass on, so it is the same as test scope for users but misleads readers of the pom; printing every log line to standard error, which a library may not decide either.
+. *The bind warning fits containers.*
+Decided 2026-12-11 (round-9 feedback): `The REST server listens on all interfaces (0.0.0.0:8183): reachable from other machines; bind 127.0.0.1 to keep it local, or in a container publish the port on 127.0.0.1 (-p 127.0.0.1:8183:8183)`. A server in a container must bind every interface of the container to be reached at all, so "bind 127.0.0.1" was advice it could not take; the publishing is where it is kept local.
+. *The rules of `details` are documented.*
+Decided 2026-12-11 (round-9 feedback): the `Error` schema describes `details[].rule`: `required`, `type`, `enum`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `pattern`, `notBlank`, `format`, `minItems`, `maxItems`, `additionalProperties`, `unknown`, `location`, `missingValue`, `invalid`, and that an executor may name others (`ErrorResponses.RULES_DESCRIPTION`).
+A description, not an `enum`: a `Violation` may carry any rule, and a client generated from an enum would reject an answer with another.
+. *The host machine's names are loopback names; `allowedLoopbackHosts(..)` adds others.*
+Decided 2026-12-11 (round-10 feedback): Docker Desktop delivers a container's connection to `host.docker.internal` over the host's loopback, so that a server on the host answered `serve --host 0.0.0.0` plus `docker run --rm node:24-alpine wget -O- http://host.docker.internal:PORT/about` with `403 FORBIDDEN_HOST`.
+`host.docker.internal`, `gateway.docker.internal` (Docker), `host.containers.internal` (Podman) and `host.lima.internal` (Lima, Colima) are now loopback names (`CrossSiteGuard.HOST_MACHINE_NAMES`), as `localhost` and `*.localhost` are: accepted as `Host` on every request, and as a page's `Origin`.
+No web page can rebind them: they are under `.internal`, which is reserved for private use and which public DNS never answers, and the container runtime resolves them.
+Other names of this machine are added with `allowedLoopbackHosts(..)` on `UniApiRestServer`, `McpStreamableServer`, `McpSseServer` and `CrossSiteGuard`, which, unlike `allowedHosts(..)`, holds no other request to a list.
+Container → host: on Docker Desktop (macOS, Windows) nothing more is needed, the server may stay on `127.0.0.1`; on Linux, where `--add-host=host.docker.internal:host-gateway` arrives on the bridge, the server must bind the bridge's address or `0.0.0.0`, and the name is accepted there too.
+Host → container: see the next decision.
+Rejected: every `*.internal` name, which some clouds give real machines (`*.c.project.internal`); `allowedHosts("*")`, adir's workaround, which turns the `Host` check off.
+. *A dotted DNS name is refused on every interface.*
+Decided 2026-12-11 (round-10 feedback): round 9 checked `Host` only for requests that came in over the loopback, and took an `Origin` equal to `Host` for the server's own page. A server in a container whose port is published on the host's loopback (`-p 127.0.0.1:38183:8183`) gets its requests on the container's `eth0`, not over its loopback, so that `curl -H 'Host: evil.example:38183' -H 'Origin: http://evil.example:38183' --json '{}' http://localhost:38183/api/operations/reset` answered 200: exactly what a page whose name is rebound to 127.0.0.1 sends.
+Now, where `allowedHosts(..)` names none, a request is answered by a loopback name, a host machine name, a name of `allowedLoopbackHosts(..)`, an IP address (`192.168.1.20`, `[fe80::1]`: a browser that connected to an address sent it, no DNS was asked), and, for a request that did not come in over the loopback, a name without a dot (a container's service name, `http://api:8080`); a DNS name with a dot is `403 FORBIDDEN_HOST`, whichever interface the request came in on.
+And an `Origin` equal to `Host` is the server's own page only where that `Host` is one of these, or named by `allowedHosts(..)`: with `allowedHosts("*")` a page of `http://evil.example:38183` is `403 FORBIDDEN_ORIGIN` unless `allowedOrigins(..)` names it.
+LAN and phone: open the UI by the machine's address (`http://192.168.1.20:8080`) and it works without configuration, as before; by a name with a dot (`mybox.local`, `mybox.fritz.box`) it needs `allowedHosts("mybox.local")` (round 11: this machine's own names pass, and another name is added with `alsoAllowedHosts(..)`, which refuses nothing else).
+A reverse proxy with a real domain, or Kubernetes' dotted service names (`svc.ns`, `svc.ns.svc.cluster.local`), need `allowedHosts(..)`, and the message says so: `This server answers requests to IP addresses, names without a dot (a container's service name) and localhost, 127.0.0.1, [::1], not to "api.example.com": a page whose DNS name points to this server is refused (DNS rebinding); a server reached by a DNS name, behind a reverse proxy or by its domain, names it with allowedHosts(..)`.
+Over the loopback a name without a dot is still refused, as in round 9: no container service name comes in that way, and a name like `evil` may be answered by a search domain or LLMNR.
+Rejected: checking by the bind address (`0.0.0.0`), which a server mounted on another Javalin does not know, and which is the case of every container whether published on the loopback or not; refusing every name but the loopback names on non-loopback arrivals, which breaks a container reached by its service name and every LAN setup.
+. *`FORBIDDEN_HOST` says what it saw.*
+Decided 2026-12-11 (round-10 feedback): a `Host` that is an IP address is no DNS rebinding, so its message says what it is instead: `This server answers requests to localhost, 127.0.0.1, [::1], my-service, not to "10.0.0.5:8080", an address rather than a name: a reverse proxy, or a client that reached this server by another address, sent it (not DNS rebinding, which needs a name); the server's allowedHosts(..) can name it` (refused only where `allowedHosts(..)` holds requests to names).
+The list of names says each once (`allowedHosts("localhost")` listed `localhost, 127.0.0.1, [::1], localhost`).
+. *The bind warning can be quiet.*
+Decided 2026-12-11 (round-10 feedback): a server in a container must bind every interface, and is kept local by publishing its port on `127.0.0.1`, which it cannot see from inside; so the all-interfaces warning was wrong there on every start.
+`Hosts.quiet(true)`, the system property `uniapi.bindWarning=off` or the environment variable `UNIAPI_BIND_WARNING=off` (an `ENV` line of a `Dockerfile`) logs it at `INFO` instead, and not on standard error where there is no logging provider; still once per host and port.
+Rejected: detecting a container (`/.dockerenv`), which says nothing of how the port is published; dropping the line, which hides it from whoever looks.
+. *Logging: a provider that writes to standard error, and `optional` in a library.*
+Decided 2026-12-11 (round-10 feedback), documentation only: logback without a `logback.xml` logs `DEBUG` to standard output, so that `serve` floods it and MCP over stdio is safe only through `StdStreams.protect()`. The README recommends a `logback.xml` with a `ConsoleAppender` to `System.err` at `INFO`, and, for an application that is also used as a library, its provider as `<optional>true</optional>` so that it does not choose for the applications that use it (round 9's reason for dropping `slf4j-simple`).
+. *A Vite dev proxy works on localhost; on a LAN use `allowedOrigins(..)`.*
+Decided 2026-12-11 (round-10 feedback), documentation only: a page opened on `http://localhost:5173` is a loopback origin and passes.
+Opened from a phone as `http://192.168.1.20:5173`, the page sends that `Origin`, which Vite's proxy passes on unchanged; with `changeOrigin: true` the proxy sends `Host: localhost:8080`, so the origin is no longer the server's own and needs `allowedOrigins("http://192.168.1.20:5173")`; without it the `Host` is the same address and passes, and a dotted name (`mybox.local:5173`) needs `allowedHosts(..)`.
+The README says to name the dev origin with `allowedOrigins(..)` for LAN and phone testing, which works with either proxy setting.
+. *This machine's own names pass.*
+Decided 2026-12-11 (round-11 feedback): a server on `0.0.0.0` answered `curl -H 'Host: MaxxBook.local:PORT' http://<LAN-IP>:PORT/…`, what a phone or laptop on the LAN sends, with `403 FORBIDDEN_HOST`, a DNS name with a dot (round 10).
+Now this machine's own names are answered on every request, as `host.docker.internal` is, and a page of one of them on any port is a local origin (`MachineNames`): the host name and canonical name of `InetAddress.getLocalHost()`, `HOSTNAME`, `COMPUTERNAME`, `/etc/hostname`, and on macOS the Bonjour name of `scutil --get LocalHostName` with `.local`; each in lower case, without a trailing dot, with `.local` removed or, for a name without a dot, added; IP addresses and loopback names left out.
+A rebinding attacker controls the DNS of the attacker's own name, not of this machine's: a browser sends `Host: maxxbook.local` only to a server it reached by that name.
+What is left is an attacker on the same LAN who answers this machine's mDNS or LLMNR name before the machine does; the machine itself answers its own name first, and such an attacker reaches a server on `0.0.0.0` directly anyway.
+The lookup can take seconds where DNS does not know the host name, so it runs once per JVM on a daemon thread, started when a server binds an address other than the loopback (`Hosts.bind`) or a request needs it; only a request that would be refused otherwise asks for the names, and waits at most 1.5 seconds (`MachineNames.WAIT_MILLIS`), so that a start and an ordinary request never wait. `scutil` is run only on macOS, with `/dev/null` as input, and killed after a second.
+`guard().machineNames(supplier)` names them instead (tests inject `() -> MachineNames.variants(List.of("MaxxBook.local"))`), `machineNames(List::of)` turns them off.
+The names are not listed in a message: a page whose name was rebound to the server reads the answer, so they are `this machine's own names (its host name, host.docker.internal and similar)`.
+Rejected: `scutil` at start-up or on the request thread, which a slow system would make every start wait for; accepting them only for requests that did not come in over the loopback, which breaks Debian's `127.0.1.1` entry for the host name and gains nothing against an attacker who can rebind to the LAN address as well.
+. *`alsoAllowedHosts(..)` adds; `allowedHosts(..)` restricts; every message points to the first.*
+Decided 2026-12-11 (round-11 feedback): the round-10 messages advised `allowedHosts(..)`, but naming any host there holds every request to the names given, so that following the advice for `mybox.local` refused the phone that used `http://192.168.1.20:8080`.
+`alsoAllowedHosts(..)` on `CrossSiteGuard`, `UniApiRestServer`, `McpStreamableServer` and `McpSseServer` adds names (with a port, `"api.example.com:8443"`, if wanted; `"*"` turns the check off) and refuses nothing that was answered without it; a page of such a name is the server's own origin where the server serves it.
+`allowedHosts(..)` keeps its meaning, now documented as *only these* (besides the loopback names and this machine's own); `allowedLoopbackHosts(..)` stays for names that are this machine, whose pages on any port are local origins.
+Every `FORBIDDEN_HOST` and the own-origin `FORBIDDEN_ORIGIN` now advise `alsoAllowedHosts(..)`; after an address was refused by `allowedHosts(..)`, `alsoAllowedHosts("192.168.1.20")` lets it in.
+Rejected: changing `allowedHosts(..)` to add, which silently opens the servers of those who use it to restrict (cardui's `allowedHosts("localhost")`); renaming it, which breaks the round-9 and round-10 adopters for a name.
+. *`FORBIDDEN_HOST` names what passes and quotes the host without its port; applications set the advice.*
+Decided 2026-12-11 (round-11 feedback): `This server answers requests to IP addresses, names without a dot (a container's service name), localhost, 127.0.0.1, [::1], mybox.lan and this machine's own names (its host name, host.docker.internal and similar), not to "evil.example": a page whose DNS name points to this server is refused (DNS rebinding); a server reached by a DNS name, behind a reverse proxy or by its domain, adds it with alsoAllowedHosts(..)`; the names of `allowedLoopbackHosts(..)`, `allowedHosts(..)` and `alsoAllowedHosts(..)` are listed; the host is quoted as `"evil.example"`, not `"evil.example:38183"`.
+The advice after the last `;` names Java methods, which the user of a CLI application cannot call: `CrossSiteGuard.hostHint(text)` replaces it for `FORBIDDEN_HOST`, `originHint(text)` for `FORBIDDEN_ORIGIN` (`server.guard().hostHint("start it with --allow-host <name>")`; `McpSseServer.guard()` is new for this).
+Rejected: a message function, which every application would have to word from scratch; the hint alone covers what differs.
+. *The refusals claim this machine's names only where there are some; hints take placeholders.*
+Decided 2026-12-11 (round-12 feedback): with `machineNames(List::of)` (cardui) the refusals still said `… and this machine's own names (its host name, host.docker.internal and similar)` and `pages … of localhost and of this machine's own names`.
+Now, where the guard has none of this machine's names, `FORBIDDEN_HOST` says `… and the names container runtimes give this machine (host.docker.internal and similar)`, which it still answers; `FORBIDDEN_ORIGIN` says `of localhost and of this machine's own names and addresses`, `… names`, `… addresses`, or the container names, as the guard has them.
+`hostHint(..)` and `originHint(..)` take `{host}` (the `Host` header's name, without port), `{port}` (its port, else the port the request came in on, which the servers pass through `check(host, origin, overLoopback, localPort)`, else empty) and `{origin}` (the `Origin` header); a value's quotes, backslashes and control characters show as `?`, as in the quoted host: `hostHint("start it with --allow-host {host}")`, `hostHint("open http://localhost:{port}/ instead")`.
+Rejected: `{port}` from the server's port alone, which in a container is not the port the user typed.
+. *A page of this machine's own IP address is a local origin.*
+Decided 2026-12-11 (round-12 feedback): a Vite dev server on this machine opened as `http://192.168.1.20:5173` (a phone, or a laptop's own LAN address) needed `allowedOrigins(..)`, while `http://localhost:5173` and, since round 11, `http://maxxbook.local:5173` passed.
+Now the `Origin` of an IP address that is one of this machine's (`MachineNames.addresses()`: the network interfaces that are up, loopback ones aside, IPv6 without its zone, compared in one spelling) passes on any port, as `127.0.0.1` does.
+Why it is safe: DNS rebinding makes the browser send the attacker's *name* as `Origin`; a browser sends an IP address as `Origin` only for a page it loaded from that address, so a page whose origin is this machine's address was served by a process on this machine, the same trust as a page on `localhost:5173`.
+Another machine's address (`http://192.168.1.30:5173`) is still refused; an attacker on the LAN who takes over this machine's address can reach a server on `0.0.0.0` directly anyway.
+Only the `Origin` is compared: an address as `Host` already passed unless `allowedHosts(..)` names hosts, and that restriction stays.
+The interfaces are enumerated on each request that only they can let through (a page of an address that would be refused otherwise), never for other requests, so that an address the machine got since counts and one it gave up does not.
+`guard().machineAddresses(List::of)` turns it off, `machineAddresses(supplier)` names them.
+Rejected: caching the addresses for the JVM's life, which keeps trusting an address after a network change hands it to another machine.
+. *The refusals advise in words an end user can act on; the methods go to the log.*
+Decided 2026-12-12 (round-16 feedback): every `FORBIDDEN_HOST` and `FORBIDDEN_ORIGIN` ended with `the server's alsoAllowedHosts(..) can add it` or `allowedOrigins(..) can name others`, Java that the person at a browser or a CLI cannot call.
+Now they say `the application can allow it` (`… that name, or the page`, `… others`, `… where it is reached by a DNS name, behind a reverse proxy or by its domain`), and the guard logs `Cross-site guard refused a request; alsoAllowedHosts(..) adds the name (…)` at `INFO` for the application's developer; `hostHint(..)` and `originHint(..)` still replace the advice.
+Clients that matched the old text change.
+A refused WebSocket upgrade (`wsBeforeUpgrade`) now has the JSON body too; Javalin sent the status with an empty body.
+Rejected: keeping the method names in the message for the developer, who reads the log anyway and is not the one refused.
+
+[[implementation]]
+== Implementation notes
+
+Where 2.1.0 fills in what the design leaves open:
+
+* The lookup is `ErrorLookup`; `ApiDefinition.errorsOf`, `errorOf` and `resolveError` call it.
+They take a null operation for the API as a whole: the CLI root help and REST's `UNKNOWN_OPERATION` use that.
+* The first level that declares a code wins, and the fields it leaves null come from the levels below.
+So `error("NOT_FOUND", "No such issue").build()` on an operation keeps the API's status and exit code, and an API's `error("BAD_ARGUMENT", "…").exitCode(64)` keeps 400.
+`ModelBuilder.error(OperationError, message)` copies a declared error with another message.
+* `build()` compares the HTTP status of a standard code only where the declaration sets one, by status or category.
+* `RemoteRestExecutor` matches by status over the operation's and the API's errors only.
+The standard errors match by code: a remote 404 without a code is not `UNKNOWN_OPERATION`.
+Its `UNREACHABLE` and `BAD_RESPONSE` string constants are now the codes of the `StandardErrors`.
+* The CLI also answers a result that cannot be written with `RESULT_FORMAT`, as REST and MCP do.
+* MCP answers an exception that is not the caller's JSON with JSON-RPC `-32603 Internal error`, no longer `-32700 Parse error`.
+* OpenAPI, written by `ErrorResponses` for the export and the live spec:
+** A merged response describes each code on its own line, `CODE: message`, so that the importer gives each its message back.
+** The `Error` schema carries `x-uniapi-error-schema: true`, so that the importer does not make it a type of the API.
+It is called `UniApiError` if the API has a type named `Error`.
+** `x-uniapi-errors` is written also when it is empty: a document from uni-api then never has its standard responses taken for API errors.
+** Per operation: `INTERNAL_ERROR` always, `BAD_ARGUMENT` when it has parameters or is served at `POST /api/operations/{name}` (it has no path; decision 17), `NOT_ACCEPTABLE` and `RESULT_FORMAT` when it has a result.
+** The importer leaves out an operation's error that says what the API's or the standard error of its code says, and falls back to `HTTP_nnn` where a code would be used twice in one operation, or is a standard code with another status.

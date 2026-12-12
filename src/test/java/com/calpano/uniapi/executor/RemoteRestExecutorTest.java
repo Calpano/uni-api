@@ -294,7 +294,7 @@ class RemoteRestExecutorTest {
         var ex = new RemoteRestExecutor(def, "http://" + LOOPBACK + ":" + port);
         var result = (ExecutionOutcome.Success) ex.execute(def.operations().get(0),
                 Map.of("tag", java.util.List.of("a b", "c"), "session", "s1"));
-        assertThat(result.value().toString()).isEqualTo("{\"tags\":[\"a b\",\"c\"],\"session\":\"s1\"}");
+        assertThat(result.value()).isEqualTo(Map.of("tags", java.util.List.of("a b", "c"), "session", "s1"));
     }
 
     @Test
@@ -319,8 +319,8 @@ class RemoteRestExecutorTest {
         var ex = executor();
         var op = findOp(ex, "getUser");
         var result = (ExecutionOutcome.Success) ex.execute(op, Map.of("id", "42"));
-        assertThat(result.value().toString()).contains("\"id\"");
-        assertThat(result.value().toString()).contains("42");
+        // without a format, the default one: the parsed JSON, as with a format
+        assertThat(result.value()).isEqualTo(Map.of("id", "42", "name", "User 42"));
     }
 
     @Test

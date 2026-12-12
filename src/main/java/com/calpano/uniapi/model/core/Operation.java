@@ -30,4 +30,19 @@ public interface Operation {
 
     /** Whether callers should stop using this operation (OpenAPI {@code deprecated}). It still works. */
     boolean deprecated();
+    /** Names of API-wide parameters ({@link ApiDefinition#params()}) this operation does not take. */
+    default List<String> withoutParams() { return List.of(); }
+    /**
+     * Codes of API-wide errors ({@link ApiDefinition#errors()}) this operation cannot raise; it neither
+     * lists nor documents them; {@value #ALL_API_ERRORS} for all of them. Standard errors cannot be left out.
+     */
+    default List<String> withoutErrors() { return List.of(); }
+
+    /** In {@link #withoutErrors()}: the operation leaves out every API-wide error. */
+    String ALL_API_ERRORS = "*";
+
+    /** Whether this operation leaves out the API-wide error of this code ({@link #withoutErrors()}). */
+    default boolean leavesOut(String code) {
+        return withoutErrors().contains(code) || withoutErrors().contains(ALL_API_ERRORS);
+    }
 }

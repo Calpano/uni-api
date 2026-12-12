@@ -22,6 +22,11 @@ public interface OperationResult {
 
     boolean streaming();
 
+    /** How the result looks to a person; null for the generic text view. Since 2.1.0. */
+    default @org.jspecify.annotations.Nullable TextView textView() {
+        return null;
+    }
+
     /** The first of {@link #formats()}. */
     default ResultFormat defaultFormat() {
         return formats().get(0);

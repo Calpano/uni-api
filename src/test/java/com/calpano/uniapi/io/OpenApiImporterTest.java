@@ -240,4 +240,58 @@ class OpenApiImporterTest {
         assertThat(dog.properties().keySet()).containsExactly("name", "bark");
         assertThat(dog.required()).containsExactly("name");
     }
+
+    // ── API-wide errors ───────────────────────────────────────────────────────
+
+    @Test
+    void responsesEveryOperationRefersToBecomeApiErrors() {
+        ApiDefinition spotify = OpenApiImporter.fromFile(Path.of("src/test/resources/openapi/spotify.yaml"));
+        assertThat(spotify.errors().stream().map(OperationError::code).toList())
+                .containsExactly("HTTP_401", "HTTP_403", "HTTP_429");
+        assertThat(spotify.errors().get(0).message()).startsWith("Bad or expired token");
+        // and leave the operations
+        List<Operation> ops = new java.util.ArrayList<>(spotify.operations());
+        spotify.groups().forEach(g -> ops.addAll(g.operations()));
+        assertThat(ops).hasSize(97);
+        assertThat(ops.stream().flatMap(o -> o.errors().stream()).map(OperationError::resolvedHttpStatus).toList())
+                .containsNoneOf(401, 403, 429);
+    }
+
+    @Test
+    void aResponseSomeOperationsDoNotReferToStaysWithTheOperations() {
+        ApiDefinition influx = OpenApiImporter.fromFile(Path.of("src/test/resources/openapi/influxdb-oss.yaml"));
+        assertThat(influx.errors()).isEmpty();
+        List<Operation> ops = new java.util.ArrayList<>(influx.operations());
+        influx.groups().forEach(g -> ops.addAll(g.operations()));
+        assertThat(ops.stream().filter(o -> o.errors().stream().anyMatch(e -> e.resolvedHttpStatus() == 500)).count())
+                .isGreaterThan(0L);
+    }
+
+    @Test
+    void anErrorTakesItsCodeFromTheOnlyValueOfItsCodeEnum() {
+        ApiDefinition def = OpenApiImporter.fromString("""
+                openapi: 3.1.0
+                info: { title: t, version: "1" }
+                paths:
+                  /x:
+                    get:
+                      operationId: getX
+                      responses:
+                        "200": { description: ok }
+                        "404":
+                          description: gone
+                          content:
+                            application/json:
+                              schema: { type: object, properties: { code: { type: string, enum: [GONE] } } }
+                        "409":
+                          description: either
+                          content:
+                            application/json:
+                              schema: { type: object, properties: { code: { type: string, enum: [A, B] } } }
+                        "500": { description: broken }
+                """);
+        assertThat(def.operations().get(0).errors().stream().map(e -> e.code() + " " + e.resolvedHttpStatus()).toList())
+                .containsExactly("GONE 404", "A 409", "B 409", "HTTP_500 500");
+        assertThat(def.errors()).isEmpty();
+    }
 }

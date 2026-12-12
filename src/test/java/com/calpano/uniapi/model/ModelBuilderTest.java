@@ -6,6 +6,8 @@ import com.calpano.uniapi.model.param.*;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static com.google.common.truth.Truth.assertThat;
 import static com.calpano.uniapi.model.ModelBuilder.*;
 import static com.calpano.uniapi.model.ParamBuilder.*;
@@ -539,6 +541,164 @@ class ModelBuilderTest {
         void serverUrlAndLicenseNameMustNotBeBlank() {
             org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> new ServerInfo(" ", null));
             org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> new LicenseInfo("", null, null));
+        }
+    }
+
+    // ── API-wide errors ───────────────────────────────────────────────────────
+
+    @Nested class ApiErrors {
+        final OperationError badRequest = error("BAD_REQUEST", "Bad request").httpStatus(400).exitCode(2).build();
+        final OperationError notFound = error("NOT_FOUND", "No such directory").category(ErrorCategory.NOT_FOUND).exitCode(4).build();
+        final OperationError noIssue = error("NOT_FOUND", "No such issue").build();
+
+        ApiDefinition def() {
+            return api("adir", "2.1.0")
+                    .error(badRequest).error(notFound)
+                    .error(error(StandardErrors.INTERNAL_ERROR, "Internal error").exitCode(3).build())
+                    .operation(operation("ls").build())
+                    .group(group("issues").operation(operation("issue").error(noIssue).build()).build())
+                    .build();
+        }
+
+        Operation op(ApiDefinition def, String name) {
+            return ErrorLookupTestSupport.find(def, name);
+        }
+
+        @Test void anApiErrorIsKept() {
+            assertThat(def().errors()).hasSize(3);
+            assertThat(def().errors().get(0)).isEqualTo(badRequest);
+        }
+
+        @Test void lookupOrderIsOperationThenApiThenStandard() {
+            ApiDefinition def = def();
+            assertThat(def.errorsOf(op(def, "ls")).stream().map(OperationError::code).toList()).containsExactly(
+                    "BAD_REQUEST", "NOT_FOUND", "INTERNAL_ERROR",
+                    "UNKNOWN_OPERATION", "BAD_ARGUMENT", "NOT_ACCEPTABLE", "RESULT_FORMAT", "UNREACHABLE", "BAD_RESPONSE")
+                    .inOrder();
+            List<String> issueCodes = def.errorsOf(op(def, "issue")).stream().map(OperationError::code).toList();
+            assertThat(issueCodes.get(0)).isEqualTo("NOT_FOUND");
+            assertThat(issueCodes).containsNoDuplicates();
+            assertThat(def.errorOf(op(def, "issue"), "NOT_FOUND").message()).isEqualTo("No such issue");
+            assertThat(def.errorOf(op(def, "ls"), "NOT_FOUND").message()).isEqualTo("No such directory");
+            assertThat(def.errorOf(null, "NOT_FOUND").message()).isEqualTo("No such directory");
+            assertThat(def.errorOf(op(def, "ls"), "NOPE")).isNull();
+        }
+
+        @Test void aLevelFillsWhatTheOneAboveLeavesNull() {
+            ApiDefinition def = def();
+            // the operation's NOT_FOUND says only its message; status and exit code come from the API's
+            OperationError issue = def.errorOf(op(def, "issue"), "NOT_FOUND");
+            assertThat(issue.resolvedHttpStatus()).isEqualTo(404);
+            assertThat(issue.resolvedExitCode()).isEqualTo(4);
+            // the API's INTERNAL_ERROR changes only the exit code
+            OperationError internal = def.errorOf(null, "INTERNAL_ERROR");
+            assertThat(internal.resolvedHttpStatus()).isEqualTo(500);
+            assertThat(internal.resolvedExitCode()).isEqualTo(3);
+            assertThat(internal.message()).isEqualTo("Internal error");
+        }
+
+        @Test void aStandardErrorAppliesWithoutDeclaration() {
+            ApiDefinition plain = api("plain", "1").operation(operation("op").build()).build();
+            assertThat(plain.errors()).isEmpty();
+            assertThat(plain.errorsOf(plain.operations().get(0))).isEqualTo(StandardErrors.ALL);
+            assertThat(plain.errorOf(null, "BAD_ARGUMENT")).isEqualTo(StandardErrors.BAD_ARGUMENT);
+        }
+
+        @Test void resolveFillsWhatTheRaisedErrorLeavesNull() {
+            ApiDefinition def = def();
+            OperationError raised = error("NOT_FOUND", "No directory /x").build();
+            OperationError resolved = def.resolveError(op(def, "ls"), raised);
+            assertThat(resolved.message()).isEqualTo("No directory /x");
+            assertThat(resolved.resolvedHttpStatus()).isEqualTo(404);
+            assertThat(resolved.resolvedExitCode()).isEqualTo(4);
+            // what the raised error sets stays
+            OperationError own = def.resolveError(op(def, "ls"), error("NOT_FOUND", "gone").exitCode(9).build());
+            assertThat(own.resolvedExitCode()).isEqualTo(9);
+            // an undeclared code is answered as it is
+            OperationError odd = error("ODD", "odd").httpStatus(418).build();
+            assertThat(def.resolveError(op(def, "ls"), odd)).isSameInstanceAs(odd);
+            // without an operation: the API's and the standard errors
+            assertThat(def.resolveError(null, error("UNKNOWN_OPERATION", "No op x").build()).resolvedHttpStatus()).isEqualTo(404);
+            assertThat(def.resolveError(null, error("INTERNAL_ERROR", "boom").build()).resolvedExitCode()).isEqualTo(3);
+        }
+
+        @Test void standardErrorsHaveTheDesignedStatusAndExitCode() {
+            assertThat(StandardErrors.UNKNOWN_OPERATION.resolvedHttpStatus()).isEqualTo(404);
+            assertThat(StandardErrors.UNKNOWN_OPERATION.resolvedExitCode()).isEqualTo(2);
+            assertThat(StandardErrors.BAD_ARGUMENT.resolvedHttpStatus()).isEqualTo(400);
+            assertThat(StandardErrors.BAD_ARGUMENT.resolvedExitCode()).isEqualTo(2);
+            assertThat(StandardErrors.NOT_ACCEPTABLE.resolvedHttpStatus()).isEqualTo(406);
+            assertThat(StandardErrors.NOT_ACCEPTABLE.resolvedExitCode()).isEqualTo(2);
+            assertThat(StandardErrors.INTERNAL_ERROR.resolvedHttpStatus()).isEqualTo(500);
+            assertThat(StandardErrors.INTERNAL_ERROR.resolvedExitCode()).isEqualTo(1);
+            assertThat(StandardErrors.RESULT_FORMAT.resolvedHttpStatus()).isEqualTo(500);
+            assertThat(StandardErrors.RESULT_FORMAT.resolvedExitCode()).isEqualTo(1);
+            assertThat(StandardErrors.UNREACHABLE.resolvedHttpStatus()).isEqualTo(503);
+            assertThat(StandardErrors.UNREACHABLE.resolvedExitCode()).isEqualTo(1);
+            assertThat(StandardErrors.BAD_RESPONSE.resolvedHttpStatus()).isEqualTo(502);
+            assertThat(StandardErrors.BAD_RESPONSE.resolvedExitCode()).isEqualTo(1);
+        }
+
+        @Test void oneCodeTwiceOnTheApiIsRejected() {
+            var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                    api("x", "1").error(badRequest).error(error("BAD_REQUEST", "again").build()).build());
+            assertThat(e).hasMessageThat().contains("BAD_REQUEST twice");
+        }
+
+        @Test void oneCodeTwiceOnAnOperationIsRejected() {
+            var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                    api("x", "1").group(group("g").operation(operation("op").error(noIssue).error(notFound).build()).build()).build());
+            assertThat(e).hasMessageThat().contains("Operation 'op'");
+        }
+
+        @Test void aStandardCodeWithAnotherStatusIsRejected() {
+            var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                    api("x", "1").error(error("NOT_ACCEPTABLE", "nope").httpStatus(400).build()).build());
+            assertThat(e).hasMessageThat().contains("NOT_ACCEPTABLE");
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+                    api("x", "1").operation(operation("op")
+                            .error(error("INTERNAL_ERROR", "x").category(ErrorCategory.CLIENT_INPUT).build()).build()).build());
+        }
+
+        @Test void aStandardCodeWithAnotherExitCodeOrMessageIsAllowed() {
+            ApiDefinition def = api("x", "1")
+                    .error(error("BAD_ARGUMENT", "Wrong input").exitCode(64).build())
+                    .operation(operation("op").error(error(StandardErrors.UNREACHABLE, "Not running").exitCode(5).build()).build())
+                    .build();
+            assertThat(def.errorOf(null, "BAD_ARGUMENT").resolvedHttpStatus()).isEqualTo(400);
+            assertThat(def.errorOf(null, "BAD_ARGUMENT").resolvedExitCode()).isEqualTo(64);
+            assertThat(def.errorOf(def.operations().get(0), "UNREACHABLE").resolvedExitCode()).isEqualTo(5);
+        }
+
+        @Test void jsonRoundTripWithErrors() {
+            ApiDefinition original = def();
+            String json = toJson(original);
+            assertThat(json).contains("\"errors\"");
+            assertThat(fromJson(json, ApiDefinition.class)).isEqualTo(original);
+        }
+
+        @Test void noErrorsAreNotWrittenAndOldJsonStillReads() {
+            ApiDefinition plain = api("plain", "1").operation(operation("op").build()).build();
+            String json = toJson(plain);
+            // the operation's own (empty) list is written as before, the API's is absent
+            assertThat(json.indexOf("\"errors\"")).isEqualTo(json.lastIndexOf("\"errors\""));
+            assertThat(json.substring(0, json.indexOf("\"operations\""))).doesNotContain("errors");
+            ApiDefinition read = fromJson(json, ApiDefinition.class);
+            assertThat(read.errors()).isEmpty();
+            assertThat(read).isEqualTo(plain);
+        }
+    }
+
+    static final class ErrorLookupTestSupport {
+        static Operation find(ApiDefinition def, String name) {
+            java.util.List<Operation> all = new java.util.ArrayList<>(def.operations());
+            java.util.Deque<OperationGroup> todo = new java.util.ArrayDeque<>(def.groups());
+            while (!todo.isEmpty()) {
+                OperationGroup g = todo.pop();
+                all.addAll(g.operations());
+                todo.addAll(g.nested());
+            }
+            return all.stream().filter(o -> o.name().equals(name)).findFirst().orElseThrow();
         }
     }
 }

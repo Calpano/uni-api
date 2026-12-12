@@ -129,8 +129,10 @@ class NativeRoutesTest {
     void aValueNotOfItsTypeIs400() throws Exception {
         var r = get("/orders/abc");
         assertThat(r.statusCode()).isEqualTo(400);
-        assertThat(r.body()).contains("Parameter 'orderId': 'abc' is not a whole number");
-        assertThat(get("/orders?status=lost").body()).contains("Parameter 'status': 'lost' must be one of open, done");
+        // messages in the form of argument validation since 2.1.0
+        assertThat(r.body()).contains("orderId: must be an integer, got \\\"abc\\\"");
+        assertThat(r.body()).contains("\"rule\":\"type\"");
+        assertThat(get("/orders?status=lost").body()).contains("status: must be one of open, done; got \\\"lost\\\"");
         assertThat(get("/orders?verbose=maybe").statusCode()).isEqualTo(400);
     }
 
@@ -150,7 +152,8 @@ class NativeRoutesTest {
 
     @Test
     void theUniApiRouteStillServesEveryOperation() throws Exception {
-        var r = send("POST", "/api/operations/getOrder", HttpRequest.BodyPublishers.ofString("{\"orderId\":3}"));
+        var r = send("POST", "/api/operations/getOrder", HttpRequest.BodyPublishers.ofString("{\"orderId\":3}"),
+                "Content-Type", "application/json");
         assertThat(r.body()).isEqualTo("{\"@op\":\"getOrder\",\"orderId\":\"3:Integer\"}");
         assertThat(send("POST", "/api/operations/ping", HttpRequest.BodyPublishers.noBody()).body()).isEqualTo("\"pong\"");
     }

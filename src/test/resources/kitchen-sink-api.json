@@ -45,8 +45,7 @@
             "additionalProperties" : true
           }
         },
-        "required" : [ ],
-        "additionalProperties" : false
+        "required" : [ ]
       },
       "formats" : [ {
         "mediaType" : "application/json",
@@ -204,8 +203,7 @@
               "enumValues" : [ ]
             }
           },
-          "required" : [ "artifactId", "size" ],
-          "additionalProperties" : false
+          "required" : [ "artifactId", "size" ]
         },
         "formats" : [ {
           "mediaType" : "application/json",
@@ -374,8 +372,7 @@
                 "enumValues" : [ ]
               }
             },
-            "required" : [ ],
-            "additionalProperties" : false
+            "required" : [ ]
           },
           "minItems" : 0
         },
@@ -520,8 +517,7 @@
                 "enumValues" : [ ]
               }
             },
-            "required" : [ ],
-            "additionalProperties" : false
+            "required" : [ ]
           },
           "formats" : [ {
             "mediaType" : "application/json",
@@ -691,8 +687,7 @@
                     "additionalProperties" : true
                   }
                 },
-                "required" : [ ],
-                "additionalProperties" : false
+                "required" : [ ]
               },
               "minItems" : 1
             },
@@ -718,8 +713,7 @@
               "minItems" : 0
             }
           },
-          "required" : [ "steps" ],
-          "additionalProperties" : false
+          "required" : [ "steps" ]
         },
         "binding" : "BODY"
       }, {
@@ -750,8 +744,7 @@
               "enumValues" : [ ]
             }
           },
-          "required" : [ "runId" ],
-          "additionalProperties" : false
+          "required" : [ "runId" ]
         },
         "formats" : [ {
           "mediaType" : "application/json",
@@ -883,8 +876,7 @@
               "enumValues" : [ ]
             }
           },
-          "required" : [ ],
-          "additionalProperties" : false
+          "required" : [ ]
         },
         "formats" : [ {
           "mediaType" : "text/event-stream",
@@ -1006,8 +998,7 @@
               "enumValues" : [ ]
             }
           },
-          "required" : [ ],
-          "additionalProperties" : false
+          "required" : [ ]
         },
         "formats" : [ {
           "mediaType" : "application/json",

@@ -1,0 +1,1169 @@
+= Argument validation
+:toc:
+:toclevels: 2
+
+Status: implemented in 2.1.0. Decisions taken 2026-12-11, see <<decisions>>, <<feedback>>, <<feedback-2>>, <<feedback-3>>, <<feedback-4>> and the <<implementation,implementation notes>>.
+
+An operation declares what its arguments may be: required or not, a type, and constraints such as `minValue`, `pattern` or `maxItems`.
+No adapter checks them.
+This document designs one check, shared by all adapters, that rejects a call before it reaches the executor.
+
+[[evidence]]
+== What there is today
+
+backstart-mock declares `quantity` as `integerType().minValue(1)` (`ControlApi.java`, line 22).
+`grant --quantity 0` succeeded: the executor got `"0"` and used it.
+
+The code shows why:
+
+* The CLI declares every option as a `String` with no `required` and no conversion (`UniApiCliRunner.buildSubcommand`).
+A `required(true)` parameter can be left out, and the executor gets text for every scalar.
+Lists arrive as `List<String>`.
+* The REST `POST /api/operations/{name}` route passes the JSON body to the executor as it is (`UniApiRestServer`, the `post` route).
+Unknown keys, wrong types and missing parameters all reach the executor.
+* The native routes convert path, query, header and cookie values with `ArgumentParser.parse`.
+That is the only check there is: a value that is not an integer, number or boolean, or a string outside its `enumValues`, is answered `400 {"code":"BAD_ARGUMENT"}`.
+Bounds, lengths, patterns, required parameters and the body are not checked.
+* MCP copies `arguments` into the map (`McpHandler.handleToolsCall`).
+Strings, booleans and numbers stay what they are; objects, arrays and `null` become JSON text, so `null` arrives as the string `"null"`.
+* `RemoteRestExecutor` sends what it gets; a failure to build the request is a local `BAD_REQUEST`.
+
+What the API advertises does not match either:
+
+* `OpenApiExporter.bareTypeToSchema` writes every constraint: `minLength`, `maxLength`, `pattern`, `format`, string `enum`, `minimum`, `maximum`, `minItems`, `maxItems`, `required`.
+It writes no integer or number `enum`, and writes `additionalProperties` only when it is `true`.
+* The live document (`OpenApiSpecGenerator.bareTypeToSchema`) writes types only, and lists a parameter of the `POST` route as required when it does not `allowNull`, not when it is `required`.
+* The MCP `inputSchema` (`McpHandler.buildInputSchema`) writes a type and a description per parameter: no `required`, no constraints, `"type":"array"` without `items`.
+
+[[goals]]
+== Goals
+
+* A call whose arguments break the declaration is rejected before `IExecutor.execute`, with one well-defined error.
+* The same check and the same verdict on every transport.
+* The message names the argument and the rule, and lists all violations at once.
+* An executor or an imported API that cannot live with strict checks has a way out.
+
+Not in scope:
+
+* Formats other than those of <<formats>>: they stay annotations, as JSON Schema 2020-12 treats every `format` by default.
+* Checking results against the result type.
+* Cross-parameter rules ("either `a` or `b`").
+The model cannot express them.
+* The error model of the whole API; see <<api-wide>>.
+
+[[design]]
+== Design
+
+[[where]]
+=== One validator, called by every adapter
+
+A new class `ArgumentValidator` takes the definition, the operation and the argument map, and returns a list of violations:
+
+[source,java]
+----
+record Violation(String parameter, String path, String rule, String message) {}
+
+List<Violation> ArgumentValidator.check(ApiDefinition def, Operation op, Map<String, Object> args, Validation mode);
+----
+
+Each adapter calls it in the one place where it calls the executor today:
+
+* REST: in `respond`, which both routes share, after content negotiation and before `execute`.
+* CLI: at the top of the command callable, before the format checks.
+* MCP: in `handleToolsCall`, after the format argument is taken out of the map.
+
+The validator is a pure function of the model and the map.
+It knows nothing about transports; an adapter only turns the violations into its own error form (<<error>>).
+
+The validator does not change the map.
+The executor gets the same values it gets today, text from the CLI included.
+Changing what the CLI hands to executors (`Integer` instead of `"5"`) would break executors that cast to `String`; it belongs in a major version, if anywhere.
+
+[[coercion]]
+=== Values as they arrive
+
+The check works on the value after the conversion each transport already does.
+Text forms are accepted only where the transport has nothing but text: CLI arguments, and path, query, header and cookie values of REST.
+A JSON body, on the REST routes and in MCP's `arguments`, carries real JSON types, and STRICT checks them as they are: `"quantity": "5"` for an integer is a violation there.
+The executor gets the same values on every JSON transport: MCP passes `List`, `Map`, numbers and booleans as the `POST` route does (decided 2026-12-11; until then MCP turned objects and arrays into JSON text).
+The CLI still gives text.
+Plain Java calls to an executor pass no adapter and are not validated; code that wants the check calls `ArgumentValidator` itself.
+
+A value fits a type when (text forms only from text transports):
+
+[cols="1,3",options="header"]
+|===
+| Type | Accepted values
+
+| `IntegerType` | an integral `Number`; a `Double` or `BigDecimal` without fraction (JSON Schema counts `1.0` as an integer); text that parses as a `long`
+| `NumberType` | any finite `Number`; text that parses as a finite `double`
+| `BooleanType`, `Flag` | a `Boolean`; the text `true` or `false`, as `ArgumentParser.parseBoolean` reads it
+| `StringType`, `SecretType` | a `String`; in STRICT also a JSON number or boolean, which stands for its text (`5` → `"5"`, see <<feedback>>)
+| `ArrayType`, `ListParam` | a `List`; text that is a JSON array, as the CLI and MCP pass it
+| `ObjectType` | a `Map`; text that is a JSON object
+| `TypeRef` | what the referenced type accepts, through `ApiDefinition.resolve`
+| `AnyType` | any value; `null` only where `allowNull()` (at the top level) and anywhere inside
+| `BlobType`, `StreamInType` | anything non-null: `InputStream`, `byte[]`, text; only presence is checked
+|===
+
+Text for an object or array is parsed as JSON, as `RemoteRestExecutor` already does for a body.
+The text `"null"` from MCP is read as `null`.
+
+LENIENT accepts the text forms on every transport, for clients that send numbers as strings.
+
+[[rules]]
+=== What is checked
+
+For each parameter of the operation:
+
+. *Required.* A `required()` parameter with no entry in the map is a violation (`required`).
+Parameters with `source() == AUTH` and `SecretType` parameters are exempt: the auth layer or an environment variable supplies them, outside the map.
+. *Null.* A `null` value for a parameter that need not be given means "not given": the adapter drops the key before the executor (<<feedback>>).
+For a required parameter that does not `allowNull()` it is a violation (`type`).
+. *Type,* as in <<coercion>> (`type`).
+. *Constraints of the resolved type*, with JSON Schema semantics and keyword names as rule names:
+** string: `enum` (exact match, or in any case and through synonyms where the type says so, see <<feedback>>), `minLength`, `maxLength` (in code points, as JSON Schema counts), `pattern` (unanchored: `Matcher.find`, not `matches`, as JSON Schema's ECMA-262 `pattern`);
+** integer and number: `enum`, `minimum`, `maximum`, both inclusive;
+** array: `minItems`, `maxItems`, and each item against the item type;
+** `ListParam`: `minSize`, `maxSize` (reported as `minItems`, `maxItems`), and each item;
+** object: each `required` property present, each known property against its type, and unknown properties (`additionalProperties`, see <<additional>>).
+. *Nesting.* Arrays, objects and type references are checked to any depth.
+A recursive type terminates, since the value is finite.
+
+For the map as a whole:
+
+. *Unknown arguments.* A key that names no parameter is a violation (`unknown`).
+Positional parameters are keyed by name, or `#0`, `#1` when unnamed, as `IExecutor` documents.
+The CLI never produces one: picocli already rejects an unknown option.
+The native REST routes never do either: `arguments` reads only declared parameters.
+So this rule matters for the `POST` route and for MCP, where a misspelt `quantitiy` reaches the executor today.
+
+Violations are collected, not fail-fast, up to 20 per call.
+A pattern is compiled once per type and cached.
+
+[[additional]]
+=== `additionalProperties`
+
+Today the model cannot tell "forbidden" from "not said".
+`ObjectTypeBuilder` defaults `additionalProperties` to `false`; the importer sets it to `true` only for an explicit `true` (`OpenApiImporter`, `case "object"` and `mergeAllOf`); the exporter writes nothing for `false`, which JSON Schema reads as allowed.
+So every imported object type, and most hand-written ones, say "no extra properties" in the model and "any extra properties" in OpenAPI.
+
+2.1.0 makes it three-valued: `@Nullable Boolean additionalProperties()`, where null means not said.
+
+* The builder leaves it null unless `additionalProperties(true)` or `(false)` is called.
+* The importer keeps what the spec says, and null where it says nothing.
+* The exporter writes `false` and `true` explicitly, and nothing for null.
+* JSON written by 2.0.0 has `false` for every object: read as null, since 2.0.0 could not say "not said" either.
+
+What is enforced:
+
+[cols="1,2,2",options="header"]
+|===
+| `additionalProperties` | STRICT | LENIENT
+
+| `true` | extra properties allowed | allowed
+| `false` | extra properties are a violation (`additionalProperties`) | allowed
+| null, properties declared | extra properties are a violation | allowed
+| null, no properties declared | allowed: the type means "any object" | allowed
+|===
+
+The last row keeps `objectType().build()`, which the eight downstream projects use for "any JSON object", working.
+
+[[formats]]
+=== Formats
+
+STRICT checks the `format` of a string, or of an integer or number, for a fixed set; LENIENT checks none.
+
+[cols="1,3",options="header"]
+|===
+| Format | Valid
+
+| `date`, `date-time`, `time` | RFC 3339, as `java.time` parses it (`LocalDate`, `OffsetDateTime`, `OffsetTime`)
+| `email` | one `@`, a non-empty local part and a domain with a dot; no full RFC 5322 parse
+| `uri`, `uri-reference` | `java.net.URI` parses it; `uri` must be absolute
+| `uuid` | RFC 4122 text form
+| `ipv4`, `ipv6` | a literal address, without a DNS lookup
+| `hostname` | RFC 1123 labels
+| `int32`, `int64` | the value fits the range
+| `byte` | valid base64
+|===
+
+Any other format, such as `password`, `binary` or one a spec invents, is not checked.
+The rule name of a violation is `format`.
+
+[[secrets]]
+=== Secrets and values in messages
+
+A message shows the offending value, cut to 40 characters: `must be at least 1, got 0`.
+For a `SecretType` parameter, or anything inside one, it never does: `does not match the pattern`, no value.
+A string value is shown as a JSON string literal, escapes and all: `got "a\"b\n"`.
+
+[[modes]]
+=== Strictness
+
+[source,java]
+----
+enum Validation { STRICT, LENIENT, OFF }
+
+interface IExecutor {
+    ...
+    /** How adapters check arguments before calling this executor. */
+    default Validation validation() { return Validation.STRICT; }
+}
+----
+
+STRICT:: every rule above.
+LENIENT:: required, null, and the constraints of numbers, strings and arrays; no type check where a string is declared, no unknown-argument check, and a `pattern` that Java cannot compile is skipped.
+OFF:: no check; today's behaviour.
+
+LENIENT exists for APIs defined from a spec.
+The importer maps what it cannot represent to a string: a schema with `oneOf` or `anyOf`, or without a type, becomes `StringType` (`OpenApiImporter.schemaToBareType`, the `default` branch).
+A strict type check would reject a valid object sent to such a parameter.
+The model does not record which strings are real, so LENIENT drops the type check for all of them.
+ECMA-262 patterns that Java's regex does not accept are the other source of false rejections.
+
+The mode lives on the executor, because the executor knows what it serves and whether it checks for itself.
+An executor that validates on its own returns `OFF`.
+
+[[remote]]
+=== Client side: `RemoteRestExecutor`
+
+`RemoteRestExecutor.validation()` is the server's mode (decided 2026-12-11, see <<feedback>>; until then `OFF`), so that the adapters in front of it reject a call as the server would, with the same message, and the MCP `inputSchema` says what the server's says:
+
+* an explicit constructor argument, `OFF` among them, for a client that wants to leave every check to the server;
+* else `ApiDefinition.validation()`, which the live document carries as `x-uniapi-validation` and the importer reads;
+* else `STRICT` for a definition given in code, usually the one the server serves, and `LENIENT` for a spec given as text, which is likely not from uni-api and whose import may say less than the spec.
+
+A rejection by the server still exits correctly: the server's `400 {"code","message"}` becomes a failure with that code, and `categoryOf(400)` gives `CLIENT_INPUT`, exit 2 (`RemoteRestExecutor.remoteError`).
+
+Arguments that came as JSON (MCP, the `POST` route, Java) are sent as they are; only arguments from a text transport, which the CLI marks as `TextArguments`, are turned into the JSON their text stands for.
+So `"5"` from MCP reaches a server as `"5"` and is rejected there as it would be directly.
+
+[[error]]
+== The error
+
+[[code]]
+=== One built-in error
+
+All rejections share one code, `BAD_ARGUMENT`, category `CLIENT_INPUT`: HTTP 400, exit code 2.
+`BAD_ARGUMENT` is what the native routes already answer for a value that does not convert (`UniApiRestServer`, both `catch (IllegalArgumentException e)` blocks), and what the live document's `400` response describes.
+Keeping that code means no 2.0.0 client sees a new one for the same kind of mistake.
+`ArgumentParser`'s conversion failures stay where they are and keep their code; only their messages take the new form.
+
+The message lists the violations, one per line, each naming the argument by its path:
+
+----
+2 invalid arguments:
+quantity: must be at least 1, got 0
+order.items[2].plan: must be one of basic, pro; got "gold"
+----
+
+A single violation is one line, without the count.
+
+The error is a built-in `OperationError` that also carries the list:
+
+[source,java]
+----
+final class ArgumentErrors implements OperationError {      // code BAD_ARGUMENT, category CLIENT_INPUT
+    List<Violation> violations();                           // httpStatus and exitCode left null
+}
+----
+
+Adapters that can show structure check for it with `instanceof`; everyone else sees an ordinary `OperationError`.
+`OperationError` itself does not change.
+It leaves `httpStatus` and `exitCode` null, so that the category gives 400 and 2 today, and a declaration of `BAD_ARGUMENT` can change the exit code once link:api-wide-errors.adoc#resolve[API-wide errors] resolve raised errors (<<api-wide>>).
+
+[[transports]]
+=== On each transport
+
+REST::
+Status 400 and the usual body, plus a `details` list:
++
+[source,json]
+----
+{"code": "BAD_ARGUMENT", "message": "quantity: must be at least 1, got 0",
+ "details": [{"parameter": "quantity", "path": "quantity", "rule": "minimum",
+              "message": "must be at least 1, got 0"}]}
+----
++
+Clients that read `code` and `message`, `RemoteRestExecutor` among them, are unaffected.
+
+CLI::
+The rejection takes the path every other failure takes in the command callable: `Error [BAD_ARGUMENT]: ...` on standard error, then `Try '<cmd> --help'`, and the error's resolved exit code, 2 by default.
+Not a picocli `ParameterException`: picocli would always exit with its own 2 and print the full usage, and an API that overrides the exit code of `BAD_ARGUMENT` (see link:api-wide-errors.adoc#standard[standard errors]) would be ignored.
+Here the path names the option, not the parameter: `--quantity: must be at least 1, got 0`, and `<file>` for a positional.
+picocli's own usage errors (an unknown option, a missing value) take the same path since 2.1.0 (decided 2026-12-11): `Error [BAD_ARGUMENT]: Unknown option: '--bogus'` and the resolved exit code; an unknown command at the root is `UNKNOWN_OPERATION`.
+
+MCP::
+A tool result with `isError: true` and the text `Error [BAD_ARGUMENT]: ...`, the same form as an executor failure (`McpHandler.toolError`).
+link:api-wide-errors.adoc#standard[API-wide errors] moves unknown tools (`UNKNOWN_OPERATION`) and executors that throw (`INTERNAL_ERROR`, today JSON-RPC `-32700`) to the same form; validation follows it.
+Not JSON-RPC `-32602`: a protocol error goes to the client, while a tool error goes to the model, which can read the message and call again with better arguments.
+The MCP specification asks for this only since revision 2025-11-25 ("input validation errors should be returned as Tool Execution Errors rather than Protocol Errors", SEP-1303).
+Revisions 2024-11-05 to 2025-06-18, the ones uni-api speaks, list "invalid arguments" under protocol errors; uni-api answers a tool error in every revision, by the later reading.
+Unknown tools are a protocol error (`-32602`) in every revision; uni-api answers them as a tool error with `UNKNOWN_OPERATION`, a known deviation.
+
+[[advertise]]
+=== Advertise what is enforced
+
+A check that the caller cannot see coming is a trap, above all for a model reading an MCP `inputSchema`.
+With validation, the MCP `inputSchema` and the live OpenAPI document should carry `required` and the constraints, as `OpenApiExporter` already does.
+The live document should list as required what is `required()`, not what does not `allowNull()`.
+The cleanest way is one schema writer shared by the three; at minimum, MCP gains `required`, `enum`, `minimum`, `maximum`, `pattern`, lengths and array `items`.
+
+[[api-wide]]
+=== API-wide errors
+
+`BAD_ARGUMENT` can be raised by any operation, but no operation declares it.
+link:api-wide-errors.adoc[API-wide errors], designed in parallel, makes it one of the constants of `StandardErrors` (400, exit 2), which always apply.
+This design raises that code and declares nothing of its own.
+From that design it takes:
+
+* The declaration: an API that wants another exit code or message for `BAD_ARGUMENT` declares it there, not here; the HTTP status stays 400.
+* The resolution: the adapters pass the `ArgumentErrors` through `ApiDefinition.resolveError(op, error)`, as any raised error; the message stays the validator's.
+* The documentation: the shared `components/responses/BAD_ARGUMENT` in the OpenAPI export; this design adds an optional `details` list to its `Error` schema.
+
+Validation does not wait for that feature.
+Without it, `ArgumentErrors` resolves through its category alone: 400 and exit 2.
+
+[[compatibility]]
+== Compatibility and rollout
+
+Calls that used to reach the executor are now rejected.
+Each such call breaks the operation's own declaration, so the change fixes a bug in the contract rather than inventing a new one.
+backstart-mock's `grant --quantity 0` is the example: the author wrote `minValue(1)` and expected it to hold.
+
+Rollout in 2.1.0:
+
+* STRICT by default, `OFF` for `RemoteRestExecutor`.
+* Extra object properties are rejected in STRICT as <<additional>> says; `objectType().build()` still means "any object".
+* The CHANGELOG lists the change under "Changed", with the escape hatch.
+* Escape hatch: override `validation()` to return `LENIENT` or `OFF`, per executor.
+A wrapping executor can choose per operation by checking in its own `execute` and returning `OFF`.
+
+The riskiest rule is "unknown arguments" on the `POST` route and in MCP, where clients may send extra keys today.
+LENIENT turns it off without giving up the rest.
+
+[[alternatives]]
+== Alternatives considered
+
+Validation in each adapter::
+Three copies drift; the three schema writers in <<evidence>> already have.
+`ArgumentParser` is the seed of a REST-only validator, and it already disagrees with the other routes.
+
+A decorating executor (`IExecutor.validating(executor)`)::
+It would need no adapter change, but every user would have to remember to wrap, and the CLI could not name options in its messages.
+The adapters call the validator instead; a decorator stays possible for code that calls executors directly.
+
+A JSON Schema validator (networknt `json-schema-validator`, already a test dependency)::
+Exact JSON Schema semantics for free, but:
++
+.Against it
+* Text from the CLI and MCP must be converted first, so half the work stays hand-written.
+* The schema must be generated per operation; none of the three existing writers is complete and faithful, and the `additionalProperties` gap of <<additional>> would be enforced.
+* Its messages speak JSON Pointer and schema keywords (`$.quantity: must have a minimum value of 1`), and know nothing of CLI options or secrets.
+* It is a compile dependency for every CLI built on uni-api, with its own transitive dependencies and start-up cost.
++
+A hand-written validator over the sealed `ParameterType` hierarchy is a few hundred lines, with an exhaustive `switch`.
+networknt stays where it is, as the oracle in the tests (<<testing>>).
+
+Picocli's own `required(true)` and converters on the CLI::
+They would check only the CLI, with other messages than REST and MCP.
+
+`INVALID_ARGUMENT` as a new code::
+Clearer next to gRPC and Google APIs, but 2.0.0 already answers `BAD_ARGUMENT` for the same kind of mistake.
+
+[[testing]]
+== Testing
+
+* `ArgumentValidatorTest`: each rule, for each type, on its boundary (`minimum` 1: 0 fails, 1 passes); text forms (`"5"`, `"true"`, JSON text); nesting and a recursive `TypeRef`; code-point lengths; unanchored patterns; several violations in one call; no secret value in any message; AUTH and secret parameters exempt from `required`.
+* Oracle: for the kitchen-sink definition, a set of valid and invalid JSON values per parameter, checked by the validator in STRICT and by networknt against `OpenApiExporter`'s schema for the same type.
+The verdicts must agree, except for `additionalProperties` and text forms, which the test names.
+* Adapters, one test each: the CLI exits 2 with the message on standard error; both REST routes answer 400 with `details`; MCP answers `isError: true`; the executor is not called in any of them.
+* Remote: a `RemoteRestExecutor` in front of a validating server exits 2 with the server's message, as `RemoteErrorsTest` does for other errors.
+* Regression: a definition shaped like backstart-mock's `grant` rejects `--quantity 0`.
+* Imports: for the 50 test specs, check every parameter `example` in the spec against the imported model.
+STRICT's false rejections measure what LENIENT must forgive; LENIENT must have none.
+
+[[decisions]]
+== Decisions
+
+. *Where does validation happen?*
+Decided 2026-12-11: one `ArgumentValidator`, called by each adapter right before `execute`; no per-adapter rules.
+. *Does the validator change the arguments the executor gets?*
+Decided 2026-12-11: no; it only checks. Typed CLI values are a separate, breaking change.
+. *Text for numbers and booleans on JSON transports?*
+Decided 2026-12-11: no. Text forms only on text transports (CLI, path, query, header, cookie); JSON bodies and MCP arguments need real types in STRICT; plain Java calls are not validated.
+. *Hand-written or a JSON Schema library?*
+Decided 2026-12-11: hand-written; networknt stays a test oracle.
+. *Reject unknown arguments?*
+Decided 2026-12-11: yes in STRICT, on the `POST` route and in MCP; never in LENIENT.
+. *Enforce `additionalProperties: false`?*
+Decided 2026-12-11: yes, in STRICT, with a three-valued `additionalProperties` (see <<additional>>).
+. *Check `format`?*
+Decided 2026-12-11: yes, in STRICT, for the formats of <<formats>>.
+. *Error code?*
+Decided 2026-12-11: `BAD_ARGUMENT`, the `StandardErrors` constant of link:api-wide-errors.adoc[API-wide errors] and the code the native routes answer since 2.0.0; category `CLIENT_INPUT` (400, exit 2), with all violations in the message and a `details` list on REST.
+. *CLI: a picocli usage error or the ordinary failure path?*
+Decided 2026-12-11: the failure path, `Error [BAD_ARGUMENT]: ...` and the resolved exit code, so that an API's override of the exit code holds.
+. *MCP: tool error or `-32602`?*
+Decided 2026-12-11: tool error with `isError: true`, so the model can correct itself, in the form API-wide errors uses for all failures.
+. *Default in 2.1.0?*
+Decided 2026-12-11: STRICT for all executors except `RemoteRestExecutor`, which is `OFF`; escape hatch through `IExecutor.validation()`.
+Superseded the same day by decision 4 of <<feedback>>: `RemoteRestExecutor` checks as the server does.
+. *Strictness for imported APIs?*
+Decided 2026-12-11: the executor author chooses; LENIENT is documented as the mode for imported specs. No flag in the model.
+Superseded the same day by decision 4 of <<feedback>>: the model has an optional `validation`, so that a client learns the server's mode.
+. *Advertise constraints in the MCP `inputSchema` and the live OpenAPI document in the same release?*
+Decided 2026-12-11: yes, at least `required` and the constraint keywords; validating against rules the caller cannot see is unfair to models and clients.
+. *`BAD_ARGUMENT` as an API-wide error?*
+Decided 2026-12-11: yes; it is a `StandardErrors` constant there, and exit-code overrides go through `resolveError`. This design does not wait for it.
+
+[[feedback]]
+== Decisions from downstream feedback
+
+Eight projects used 2.1.0 before its release.
+Their findings led to these decisions.
+
+. *Explicit JSON `null` for a parameter that need not be given.*
+Decided 2026-12-11 (from downstream feedback): it means "not given".
+The adapter drops the key before the executor, in every mode, OFF included (`Arguments.prepare`).
+`null` for a required parameter stays a violation unless it `allowNull()`; a parameter that does keeps its `null`.
+. *MCP values.*
+Decided 2026-12-11 (from downstream feedback): MCP passes real JSON values to the executor (`List`, `Map`, `Number`, `Boolean`), as the REST `POST` route does.
+The executor gets the same values on every JSON transport; the CLI still gives text.
+. *A number or boolean where a string is declared.*
+Decided 2026-12-11 (from downstream feedback): STRICT accepts a JSON number or boolean for `StringType` and `SecretType` and passes on its text, which is lossless (`12345` → `"12345"`, `0.1` → `"0.1"`, `true` → `"true"`).
+Not the reverse: `"5"` for an integer stays a violation on JSON transports.
+LENIENT, which does not check types where a string is declared, passes the value unchanged.
+. *The same verdict on every transport.*
+Decided 2026-12-11 (from downstream feedback): a call is judged the same whether it reaches the executor directly or through a `RemoteRestExecutor`.
+Values are re-typed only where they really came as text, from a text transport: the CLI wraps its arguments in `TextArguments`, and `RemoteRestExecutor` converts only those (`TextForms`).
+The adapters in front of a `RemoteRestExecutor` check with the server's rules (<<remote>>): the live document carries the server's mode as `x-uniapi-validation`, the model as `ApiDefinition.validation()`; without it, STRICT for a definition in code and LENIENT for a spec given as text.
+A call the server's `/mcp` rejects is rejected identically by a stdio MCP server over a `RemoteRestExecutor` that shares the server's definition, and its `inputSchema` is the same (`DownstreamFeedbackTest.RemoteParity`).
+. *Messages.*
+Decided 2026-12-11 (from downstream feedback):
+** a type error on a JSON transport names JSON types and the value's type: `must be a JSON boolean (true or false), got the string "true"`, `must be a JSON integer, got the string "5"`, `must be a JSON object, got an array`; text transports keep the plain wording, `must be an integer, got "five"`;
+** a pattern can be described: `stringType().pattern(regex, description)` in the model, `patternDescription` in its JSON, `x-uniapi-pattern-description` in OpenAPI and JSON Schema; a violation says `must be <description>`, else `is not in the expected form (<parameter or type description>)`, else `does not match the pattern <regex>`;
+** a `POST` body that is no JSON object: `The body must be a JSON object of arguments, got an array`; one that does not parse: `The body is not valid JSON (line 1, column 9)`, without Jackson's internals;
+** values in messages are JSON string literals, so quotes, newlines and control characters are escaped.
+. *Case-insensitive enums and synonyms.*
+Decided 2026-12-11 (from downstream feedback): `stringType().enumValues("basic", "pro").caseInsensitive().synonym("professional", "pro")`.
+In STRICT and LENIENT the adapter replaces a matching value by the canonical one before the executor (`Enums.canonical`): exact first, then a synonym, then in any case.
+OFF passes the value as given.
+Schemas advertise only the canonical values in `enum`, so that a client offers those, plus `x-uniapi-enum-case-insensitive: true` and `x-uniapi-enum-synonyms: {"professional": "pro"}`; the importer reads both back.
+Round 3 moved the `enum` into an `anyOf`, so that a validating client accepts what the server accepts (<<feedback-3>>).
+A synonym must map to an enum value and not be one itself.
+. *`anyType()`.*
+Decided 2026-12-11 (from downstream feedback): a parameter type for any JSON value.
+JSON Schema `{}`; OpenAPI exports an empty schema and imports a schema with nothing but a description or title as `anyType()`; the validator accepts anything, `null` at the top level only where `allowNull()`.
+The CLI parses its text as JSON where it is JSON, else passes the text as a string (`TextForms`), for a remote server; a local executor gets the text.
+`ParameterType` gains the permitted subtype `AnyType`; exhaustive switches over it need a case.
+
+[[feedback-2]]
+== Decisions from the second round of downstream feedback
+
+The eight projects tried 2.1.0 again.
+Their second round of findings led to these decisions; the CLI's share is in link:cli-customisation.adoc#decisions[CLI customisation], the errors' in link:api-wide-errors.adoc#decisions[API-wide errors].
+
+. *Splitting list values.*
+Decided 2026-12-11 (round-2 feedback): `list("status", statusType).split(",")` lets one text value stand for several: `--status open,done` on the CLI (picocli's `split`), `?status=open,done` in a REST query, and a header or cookie value.
+Repeating the option or query parameter keeps working, and both mix: `--status open,done --status closed`.
+The split happens where the text arrives, before validation and canonicalization, so each item is checked (`--status[1]: must be one of …`) and a case-insensitive enum item reaches the executor in its canonical spelling.
+JSON transports (a JSON body, MCP) send an array and are not split: `["open,done"]` is one item.
+`ListParam.split()` is the separator, `split` in the model's JSON (absent when not set); JSON Schema and OpenAPI write it as `x-uniapi-split` on the array, for documentation; the importer, which makes every OpenAPI parameter a single parameter, does not read it back.
+. *`notBlank()`.*
+Decided 2026-12-11 (round-2 feedback): `stringType().notBlank()` rejects a string that has no character other than white space: `must not be blank, got "  "` (rule `notBlank`), in STRICT and LENIENT, as the other string constraints.
+JSON Schema has no keyword for it.
+Where the type has no pattern of its own, uni-api writes `pattern: "\S"`, which a standard validator enforces; where it has one, JSON Schema cannot say both in one `pattern`, so only the extension says it and a standard validator is looser there.
+Both cases carry `x-uniapi-not-blank: true`, which the importer reads back, dropping the `\S` pattern it implies.
+Rejected: `minLength: 1` with the extension, which a standard validator would apply to `""` but not to `"  "`, and which the importer could not tell from a declared `minLength(1)`.
+The CLI help says `not blank`.
+. *Enum messages name the synonyms.*
+Decided 2026-12-11 (round-2 feedback): `must be one of basic, pro (in any case), or professional for pro; got "gold"`; without synonyms the message is as before.
+. *An executor's own `BAD_ARGUMENT` names the parameter as the transport does.*
+Decided 2026-12-11 (round-2 feedback): the CLI shows the violations of `ExecutionOutcome.badArgument(parameter, message)` with the option or positional (`--to: …`, `<name>: …`), as the validator's, and every `BAD_ARGUMENT` it prints is followed by `Try '<cmd> --help'`.
+`RemoteRestExecutor` reads the `details` of a server's `BAD_ARGUMENT` back into an `ArgumentErrors`, so that a CLI in front of a server names its options too.
+. *Running an executor as an adapter would, without one.*
+Decided 2026-12-11 (round-2 feedback): `Executors.validated(executor)` returns an `IExecutor` that runs `Arguments.prepare`, `ArgumentValidator.check`, the executor and `resolveError`, catches an exception as `INTERNAL_ERROR`, and returns violations as an `ArgumentErrors` with the resolved status and exit code (`ArgumentErrors.resolvedBy`).
+Arguments count as JSON, a `TextArguments` map as CLI text.
+It is for tests and for Java code that calls an executor directly; the adapters keep calling the parts themselves, because they name arguments in their own way.
+Rejected: a static `ArgumentValidator.run(...)`, which would put an executor call into the validation package; and a wrapper by default, which would validate twice behind an adapter.
+. *A single value for a list.*
+Decided 2026-12-11 (round-2 feedback): opt-in per parameter or type, `list(..).acceptSingle()` and `arrayType(..).acceptSingle()`: a JSON transport may send `"open"` for `["open"]`; `Arguments.prepare` wraps it before validation, at any depth for an array type.
+Text transports are left alone: the CLI's JSON text `[1,2]` for an array must not become `["[1,2]"]`, and a repeated option or query parameter already gives a list.
+`acceptSingle` in the model's JSON (absent when false), `x-uniapi-accept-single: true` in JSON Schema and OpenAPI, read back by the importer for array types.
+Round 3 writes it as `anyOf: [array, item]` (<<feedback-3>>).
+`Arguments.prepare` has a variant with the `fromText` predicate the validator takes; without it a `TextArguments` map counts as text, any other map as JSON.
+. *`booleanType()` reads like the other types.*
+Decided 2026-12-11 (round-2 feedback): `booleanType()` still returns the `BooleanType` itself, so `single("dry", booleanType())` keeps compiling, and the type has the builder methods `description(String)` and `build()`, so `booleanType().description("…").build()` reads as `stringType()…build()` does.
+Rejected: a `BooleanTypeBuilder`, which would break every call that passes `booleanType()` as a type, in all eight projects.
+
+[[feedback-3]]
+== Decisions from the third round of downstream feedback
+
+The eight projects tried 2.1.0 a third time.
+The CLI's share of their findings is in link:cli-customisation.adoc#decisions[CLI customisation], the errors' in link:api-wide-errors.adoc#decisions[API-wide errors].
+
+. *"Did you mean" on every transport.*
+Decided 2026-12-11 (round-3 feedback): the validator's `unknown` violation suggests similar parameters, so REST and MCP get what the CLI had: `pth: is not a parameter of listDir; did you mean path? the parameters are path, depth`.
+The suggestion comes before the list, on the CLI too.
+`Suggestions.similar` is the one similarity function (different case, prefix of three or more, one edit, two edits from six characters with the same first letter, three from ten).
+. *A single value is reported where it was sent.*
+Decided 2026-12-11 (round-3 feedback): a value `Arguments.prepare` wrapped for `acceptSingle` is reported without an index, `status: must be one of …`, not `status[0]: …`, which the caller never wrote.
+The wrapped list is marked (a package-private `List` subclass) for the validator; the executor gets an ordinary one-item `List`.
+. *A JSON string that looks like a split list.*
+Decided 2026-12-11 (round-3 feedback): where an item of a `ListParam` that `split(",")`s came as a JSON string with the separator in it and breaks a rule, its message ends `; to give several, send an array: ["open","done"]`.
+JSON transports still do not split: `"open,done"` is one value there, and for a free-text list it was accepted as one.
+Since round 23 a lone string with the separator, sent for a list that `acceptSingle()`, is refused whatever its items (see <<feedback-23>>); an array item with the separator keeps this rule.
+. *Schemas say what the server accepts.*
+Decided 2026-12-11 (round-3 feedback): a standard validator, and a client generated from the schema, must accept every value the server accepts; before, `acceptSingle()` and case-insensitive enums and synonyms lived only in extensions, and a strict MCP client rejected `"PRO"` for `["basic", "pro"]` before the server could accept it.
+** `acceptSingle()` is `anyOf: [<the array>, <the item>]` with `x-uniapi-accept-single: true` on the `anyOf`, in JSON Schema (live spec, MCP) and the OpenAPI export; the importer reads it back as the array type with `acceptSingle()`.
+Where `minItems` is above 1, a single item can never be enough: the array alone, with the extension, as before.
+`x-uniapi-split` of a list moves to the `anyOf`.
+** A case-insensitive enum, or one with synonyms, is `anyOf: [{"enum": [<canonical values>]}, {<the rest>}]`, the rest being `{"pattern": "^(?:[oO][pP][eE][nN]|…)$"}` for any case of every value and synonym, or, for synonyms in exact case, `{"enum": [<synonyms>]}`.
+The extensions stay, and the importer takes the enum of the first branch as the canonical values.
+Why this form: the canonical values, which the executor gets and a client should offer, keep a standard `enum` of their own, visible to people, models and tools that read schemas; a validator accepts exactly what `Enums.canonical` accepts.
+The pattern spells each letter as a character class (`[pP]`) because JSON Schema's regular expressions are ECMA-262, which has no `(?i)` flag (and Java's has); syntax characters are escaped, others not, as ECMA-262's unicode mode requires.
+Rejected: listing the synonyms in the one `enum`, which would make a client offer them as choices of their own; `(?i)` in a pattern, which a JavaScript validator rejects or ignores; dropping `enum` for a pattern and an `x-uniapi-enum` extension, which hides the choices from every client that does not know uniapi.
+The oracle test agrees with networknt on both forms, for the live schemas and the export (`RoundThreeFeedbackTest.SchemasMatchLeniency`).
+. *Blank strings show what they got.*
+Decided 2026-12-11 (round-3 feedback): `must not be blank, got ""`, as for `"  "`; every string violation now shows the value (except a secret's).
+. *One message about several parameters.*
+Decided 2026-12-11 (round-3 feedback): `ExecutionOutcome.badArgument(List<String> parameters, String message)`, with `Violation.PARAMETERS` (`{parameters}`) where the names go: `badArgument(List.of("other", "rev", "model"), "Compare with one of {parameters}")` is `Compare with one of --other, --rev or --model` on the CLI and `Compare with one of other, rev or model` on REST and MCP.
+Without the placeholder the names come first: `--from or --to: give only one`.
+`Violation` has a fifth component, `parameters` (the 4-argument constructor stays, for one), and `Violation.about(parameters, rule, message)`.
+REST writes the message with plain names in `details` and adds `parameters: [...]`, which the `Error` schema documents; a `RemoteRestExecutor` reads it back into a violation about several parameters, so that a CLI in front names options again.
+Rejected: one violation per parameter, which prints three lines for one problem.
+
+[[feedback-4]]
+== Decisions from the fourth round of downstream feedback
+
+The eight projects tried 2.1.0 a fourth time.
+The CLI's share of their findings is in link:cli-customisation.adoc#decisions[CLI customisation], the errors' in link:api-wide-errors.adoc#decisions[API-wide errors].
+
+. *"Did you mean" for enum values.*
+Decided 2026-12-11 (round-4 feedback): an `enum` violation ends with a suggestion where a spelling is similar (`Suggestions.similar`), on every transport, also for a REST path or query value: `must be one of grid, list, table; got "gird"; did you mean grid?`.
+`Suggestions.similar` now ignores white space as well as case, so `notpinned` finds `"not pinned"` and `Creatd` finds `created`.
+The candidates are the enum values, the synonyms and the forms the prefix rule accepts; at most three are named, each quoted where it is not one word.
+A secret's value gets no suggestion, as it gets no `got`.
+. *Naming parameters one by one.*
+Decided 2026-12-11 (round-4 feedback): a message of `ExecutionOutcome.badArgument(List, message)` may name each parameter in its own place, `{cardLevels} must not be more than {levels}` (`Violation.placeholder(name)`), read `--cardLevels must not be more than --levels` on the CLI and `cardLevels must not be more than levels` on REST and MCP; and `{parameters:and}` joins them with "and": `{parameters:and} are required` is `--name and --pointer are required`.
+`{parameters}` keeps joining with "or", also spelt `{parameters:or}`.
+A placeholder that names no parameter of the violation stays as written.
+With any placeholder the names do not come first; it works for one parameter too: `badArgument("to", "{to} must be after from")` is `--to must be after from` on the CLI.
+REST: an entry of `details` that names parameters with placeholders has `messageTemplate`, the message with them, beside `message`; `RemoteRestExecutor` reads it back, so that a CLI in front of the server names options again.
+Before, the client replaced the "or" list in the plain message, which cannot work for names in their own places.
+An entry about several parameters has `parameters` with all of them and `parameter`, the first, for a client that reads one; it has no `path`, since no one place is wrong (the `Error` schema no longer requires `path`).
+Rejected: guessing the placeholders back from the plain message; a `parameter` that joins the names, which would not be a name.
+. *A list item is reported without an index where the caller wrote no array.*
+Decided 2026-12-11 (round-4 feedback): items that came as text, from a repeated or split CLI option or REST query parameter, are reported at the parameter, `--pinned: must be one of …; got "bogus"` (was `--pinned[0]:`), `--status: …; got "bogus"` for `--status open --status bogus` (was `--status[1]:`); the value in the message tells several apart.
+An index there counted across repeats and splits that the caller never numbered.
+A JSON array keeps its indexes (`status[1]:` for `{"status": ["open", "bogus"]}`), and a single value sent for `acceptSingle()` stays without one: the rule is "an index only where the caller wrote an array".
+A secret's items keep their index, since their value is never shown.
+. *Many synonyms, and a rule instead of them.*
+Decided 2026-12-11 (round-4 feedback): messages and help name at most four synonyms; more are summarized as the first three and `and N other spellings`.
+`stringType().enumValues("@red", "@blue").optionalPrefix("@")` accepts each value with the prefix left out or added, once (`red` and `@red`, not `@@red`); the executor gets the canonical value; messages say `(with or without @)`.
+Round 6 made the rule strip-only, `(the @ may be left out)`; see <<feedback-6>>.
+`StringType.enumOptionalPrefix()`, `enumOptionalPrefix` in the model's JSON, `x-uniapi-enum-optional-prefix` in JSON Schema and OpenAPI, read back by the importer.
+The schema spells out what the rule accepts in the second branch of the enum's `anyOf` (the other spellings as an `enum`, or in the any-case `pattern`), so that a standard validator agrees (`RoundFourFeedbackTest`, networknt).
+Rejected: `synonymsBy(Function<String, String>)`, which neither the model's JSON nor a schema can carry, so a client and the server would disagree.
+. *Defaults.*
+Decided 2026-12-11 (round-4 feedback): `defaultValue(..)` on `single`, `list` and `positional` parameters (any JSON value) and on `stringType()`, `integerType()`, `numberType()` and `booleanType()`; the parameter's wins.
+The adapters fill it in: `Arguments.prepare` puts the default where the caller gave nothing (or `null`), in every mode, before validation, so the executor gets it on the CLI, REST and MCP alike; as text in a `TextArguments` map, since the CLI's executor gets text (`"3"` for `3`), as the JSON value elsewhere.
+A parameter with a default need not be given: it is not `required` in schemas and not marked in the CLI usage.
+`build()` rejects a default that breaks its type; a string enum's default is stored canonical.
+CLI help ends the constraints line with `Default: grid.`; JSON Schema, the live spec, MCP and the OpenAPI export write `default`; the importer reads it back onto the type (scalars) or the parameter (arrays, objects, references), and leaves out a spec's default that breaks its own schema.
+`Parameter.defaultValue()`, `ParameterType.defaultValue()`; `defaultValue` in the model's JSON.
+Rejected: documenting the default only, which leaves every executor to repeat it, differently per transport.
+. *Exclusive bounds.*
+Decided 2026-12-11 (round-4 feedback): `exclusiveMinValue(x)`, `exclusiveMaxValue(x)` and `minValue(x, exclusive)`, `maxValue(x, exclusive)` on `integerType()` and `numberType()`; `minExclusive()`, `maxExclusive()` in the model.
+`must be more than 0, got 0` (rule `exclusiveMinimum`), `must be less than 1, got 1` (`exclusiveMaximum`); help `More than 0 and less than 1.`; JSON Schema 2020-12 and OpenAPI 3.1 `exclusiveMinimum: 0` instead of `minimum`; the importer also reads OpenAPI 3.0's `exclusiveMinimum: true`.
+. *Parameter groups.*
+Decided 2026-12-11 (round-4 feedback): `operation(..).params(List<? extends Parameter>)` and `params(Parameter...)`, so that a `static final List<Parameter> VIEW` serves xweb's five operations.
+A group is a plain list; nothing in the model remembers it.
+
+[[feedback-5]]
+== Decisions from the fifth round of downstream feedback
+
+The eight projects tried 2.1.0 a fifth time.
+The CLI's share of their findings is in link:cli-customisation.adoc#decisions[CLI customisation] (@-files, `--format` errors, repeated unknown options, quoted defaults), the errors' in link:api-wide-errors.adoc#decisions[API-wide errors] (`NO_ROUTE`, a wrong method).
+
+. *Defaulted or given.*
+Decided 2026-12-11 (round-5 feedback): an executor can tell a value filled in from a default from one the caller gave.
+`Arguments.prepare` hands on an `ArgumentMap`, an ordinary `LinkedHashMap` that knows which keys it filled in (`ArgumentMap.defaulted()`); `TextArguments` is one.
+An executor asks `Arguments.given(args)` (the keys the caller gave), `Arguments.defaulted(args)` or `Arguments.isDefaulted(args, "cardLevels")`; for a map that does not know (a plain copy, a direct `execute` call) every key counts as given, as before.
+A key put again counts as given; `ArgumentMap.copyOf(args)` and `TextArguments.of(args)` keep the mark, `new HashMap<>(args)` drops it.
+And messages say it themselves: where an executor's `BAD_ARGUMENT` names a defaulted parameter with a placeholder, the adapters add its default, so that xweb's `view --levels 3` reads `--cardLevels (default 5) must not be more than --levels` without the executor knowing (`Arguments.markDefaults`, on the CLI, REST, MCP and in `Executors.validated`).
+The value is written as help writes defaults (`Arguments.showDefault`); REST's `messageTemplate` carries the mark, so a client in front shows it once.
+`RemoteRestExecutor` leaves defaulted arguments out of the request (except path variables, which a request cannot leave out): the server fills in its own default, its executor can tell, and a server that declares an OpenAPI `default` applies it.
+Rejected: only the message mark, which leaves an executor that must decide differently for a defaulted value (clamp it instead of rejecting it) without a way; a `Set` parameter on `IExecutor.execute`, which would break every executor; sending defaults to the server, whose executor then takes them for given.
+. *Tighter suggestions.*
+Decided 2026-12-11 (round-5 feedback): `Suggestions.similar` suggests nothing by edits alone where the edits are as many as the shorter word has characters (`--prio Z` no longer suggests `A, B, C`), nor, for what is shorter than four characters, with another first letter (kbt's `get` no longer suggests `set`).
+Case, prefix and the documented misspellings still find their name: `pth` → `path`, `vew` → `view`, `gird` → `grid`.
+Rejected: a minimum of four characters for every suggestion by edits, which would lose `vew` → `view` and `pth` → `path`.
+For an enum with an optional prefix, a misspelling is answered with the canonical value: `gren` → `did you mean @green?` (was `green`), so that the suggestion is what the executor gets and what the help lists.
+. *The prefix rule for some values only.*
+Decided 2026-12-11 (round-5 feedback): `stringType().enumValues("@red", "@green", "@blue", "@auto", "@none").optionalPrefix("@", "@red", "@green", "@blue")` accepts `red` for `@red` and not `auto` for `@auto`; messages and help say `with or without @ for @red, @green and @blue`.
+`StringType.enumOptionalPrefixValues()` (empty for all), `enumOptionalPrefixValues` in the model's JSON, `x-uniapi-enum-optional-prefix-values` in JSON Schema and OpenAPI, read back by the importer; the `anyOf` of the schema spells out only the forms the rule accepts, so a standard validator agrees (`RoundFiveFeedbackTest`, networknt).
+`build()` rejects a value that is not one of the enum values.
+Rejected: an exclusion list (`optionalPrefixExcept("@auto")`), which a value added later would silently join.
+Round 6 made the plain rule fit xweb's case, since it no longer adds the prefix (<<feedback-6>>).
+. *Unknown arguments are listed once.*
+Decided 2026-12-11 (round-5 feedback): where several arguments are unknown, the first violation lists the parameters, the others say `is not a parameter of view` with their own suggestion; on the CLI a repeated unknown option is one violation.
+
+[[feedback-6]]
+== Decisions from the sixth round of downstream feedback
+
+The eight projects tried 2.1.0 a sixth time.
+The CLI's share of their findings is in link:cli-customisation.adoc#decisions[CLI customisation] (`--format` with the other violations, the order of the command line, "the only option"), the REST routes' in link:api-wide-errors.adoc#decisions[API-wide errors] (an operation's name as a path, query parameters on the `POST` route, a wrong method on uni-api's paths).
+
+. *The prefix may be left out, never added.*
+Decided 2026-12-11 (round-6 feedback): `optionalPrefix("@")` accepts an enum value or synonym that has the prefix without it (`red` for `@red`, `transparent` for the synonym `@transparent`), and never adds the prefix to one that has none: `@none` is not `none`, `@@red` is not `@red`.
+So the plain rule fits xweb's colours, 18 `@` tokens, `none` and `auto`, and the synonym `@transparent` for `none`, without listing the 18.
+`optionalPrefix(prefix, values...)` keeps working for the values it names, each of which must now have the prefix; `build()` also rejects a prefix that no enum value or synonym has, since it could accept nothing.
+The importer leaves such values out of `x-uniapi-enum-optional-prefix-values` instead of failing.
+The schemas' `anyOf` spells out only the forms without the prefix, so a standard validator still agrees (`RoundSixFeedbackTest`, networknt).
+Rejected: keeping "left out or added" and documenting `@none`, which made the plain rule wrong for every API with values both with and without the prefix; a third method for strip-only, which leaves the default the surprising one.
+. *Short messages for long enums.*
+Decided 2026-12-11 (round-6 feedback): where the rule applies to every value that has the prefix, messages and help say `(the @ may be left out)` instead of listing the values; otherwise `(the @ may be left out of @red and @blue)`.
+A message lists at most 12 values; more are the first 8 and `and 12 others` (`Enums.list`, `Enums.listAnd`), so that `xweb setColor -c gren`, about 700 characters before, reads `--colour: must be one of @red, @green, @blue, @yellow, @orange, @purple, @pink, @brown and 12 others (the @ may be left out), or @transparent for none; got "gren"; did you mean @green, @grey?`.
+Help keeps the full list of values, since it is where to look them up; on REST and MCP the schema has them.
+. *Wording.*
+Decided 2026-12-11 (round-6 feedback):
+** A list of one reads `the only parameter is all` (CLI: `the only option is --all`), not `the parameters are all`.
+** A suggestion names the value the executor gets: `fial` → `did you mean failed?` for the synonym `fail`, as `gren` → `@green` for the prefix rule.
+Rejected: `fail (failed)`, which says two things where one is enough and which the help, listing the synonyms, already explains.
+** Several items of one list that came as text and are none of the enum are one violation, `--prio: must be one of A, B, C; got "Z", "Q"`, with the suggestions of all of them; before, the same message once per item.
+A JSON array keeps one violation per index, since there each has its own path.
+** A path is decoded before it is quoted or matched: `GET /api/operations/list%20Dir` is `Unknown operation "list Dir"; did you mean listDir?`, as `POST` to it was already (Javalin decodes path parameters, not the path).
+. *A copy keeps the kind of map.*
+Decided 2026-12-11 (round-6 feedback): `ArgumentMap.copyOf(args)` of a `TextArguments` is a `TextArguments`, so that a wrapping executor that copies its arguments with it does not lose the text mark, and `RemoteRestExecutor` behind it still sends `5` for `"5"`.
+
+[[feedback-7]]
+== Decisions from the seventh round of downstream feedback
+
+The eight projects tried 2.1.0 a seventh time.
+The CLI's share of their findings is in link:cli-customisation.adoc#decisions[CLI customisation] (one value per list option, a surplus argument that suggests the missing option, the order of exit codes, `--format` where there is none), the REST and server share in link:api-wide-errors.adoc#decisions[API-wide errors] (query parameters on the `POST` route, MCP on the REST server's port, the loopback by default), the formats' in link:content-negotiation.adoc#mcp[content negotiation].
+
+. *Violations in the order the caller gave the arguments.*
+Decided 2026-12-11 (round-7 feedback): REST's `POST /api/operations/{name}` and MCP list the violations in the order of the JSON object's keys, as the CLI follows its command line (round 6); one about no key of the object (a query parameter) after those; a missing required argument last; ties in the order of the parameters (`ArgumentValidator.inArgumentOrder`).
+`{"priority": 0, "bogus": 1}` for `send_message` is `priority: must be at least 1, got 0`, `bogus: is not a parameter of send_message; …`, `to: is required`, `message: is required`; before, `to` and `message` came first.
+Round 6 kept the declaration's order on the ground that a JSON object has no order a caller would recognise; but the caller wrote one, Jackson and MCP clients keep it, and a model that reads the error fixes the arguments in the order it wrote them.
+An operation's own route takes its arguments from several places (path, query, header, body) and keeps the declaration's order; `ArgumentValidator.check` itself is unchanged.
+. *A single value of the wrong type for a list that accepts one.*
+Decided 2026-12-11 (round-7 feedback): where `acceptSingle()` allows one value for a list or array, a value of neither form names both: `labels: must be a JSON array of strings, or a string, got an object`, `ids: must be a JSON array of integers, or an integer, got the string "x"` (was `must be a JSON string, got an object`, which hid that an array is the list's own form).
+The schema already said `anyOf: [array, item]`; networknt rejects the same values (`RoundSevenFeedbackTest`).
+. *Long enums name their special values.*
+Decided 2026-12-11 (round-7 feedback): a summarized list (more than 12 values) of an enum with an optional prefix names the values without the prefix first, then those with it (`Enums.summaryOrder`): `--colour: must be one of none, auto, @red, @green, @blue, @yellow, @orange, @purple and 12 others (the @ may be left out), …`.
+The prefix rule already says what the others look like, and `none` and `auto` were the ones a reader could not guess from it.
+Any other list keeps the declaration's order: the API orders its values, and should put the ones worth seeing first.
+Help keeps the full list in the declaration's order.
+Rejected: sorting the values, which loses the order an API chose (`low, medium, high`).
+. *An encoded slash stays encoded.*
+Decided 2026-12-11 (round-7 feedback): a path is decoded before it is quoted or matched (round 6) except for `%2F`, which stays as it came: `GET /no%20such%2Fpath` is `No route at GET /no such%2Fpath`, not `/no such/path`, a path of other segments.
+
+[[feedback-8]]
+== Decisions from the eighth round of downstream feedback
+
+The eight projects tried 2.1.0 an eighth time.
+The CLI's share of their findings is in link:cli-customisation.adoc#decisions[CLI customisation] (a surplus word after a list's value, the missing option for an unknown one, counted once, an optional option a surplus word fits, help that says commas), the servers' in link:api-wide-errors.adoc#decisions[API-wide errors] (MCP sessions, `PUT /mcp`, the bind warning, query parameters on the `POST` route), the formats' in link:content-negotiation.adoc#mcp[content negotiation].
+
+. *Abbreviations are suggested.*
+Decided 2026-12-11 (round-8 feedback): where `Suggestions.similar` finds nothing by case, prefix or edits, it suggests the one name that what was typed abbreviates: its letters in that order, the same first letter, three letters or more, and at least a quarter of the name's length; `--qty` → `--quantity`, `maxRes` → `maxResults`, on the CLI, REST and MCP alike.
+Where two names match (`cnt` for `count` and `content`), neither is suggested; a short abbreviation of a long name (`cnt` for `containerNameText`) is not one.
+The earlier rules hold: `--bogus` suggests nothing, `get` is not `set`, `nosuchcmd` finds no command.
+Rejected: abbreviations by the initials of camel-case tokens only, which misses `qty`; any subsequence without the quarter and the uniqueness, which made `--dry` a misspelling of every option with a `d`, `r` and `y` in that order.
+
+[[feedback-9]]
+== Decisions from the ninth round of downstream feedback
+
+The eight projects tried 2.1.0 a ninth time.
+The CLI's share of their findings is in link:cli-customisation.adoc#decisions[CLI customisation] (surplus words, empty tables, long words, the order of positionals), the servers' in link:api-wide-errors.adoc#decisions[API-wide errors] (cross-site requests, JSON-RPC ids, the logging provider, the bind warning, the rules of `details`), the formats' in link:content-negotiation.adoc#mcp[content negotiation] (`structuredContent`, MCP wording).
+
+. *Counted once, for every suggestion.*
+Decided 2026-12-11 (round-9 feedback): round 8 dropped `--x: is required` where the CLI's missing-option hint named `--x`; now wherever any suggestion names a missing required parameter, a similar name (`--chanel` → `--channel`, `{"line": 3}` → `lines`), an abbreviation (`--ptr` → `--pointer`, `--cov` → `--coverage`) or the one missing parameter, it is not reported as missing besides, on the CLI, REST and MCP (`ArgumentValidator.check` for REST and MCP, `ArgumentValidator.isMissing`).
+One mistake is one violation: shannon's `channel_create --chanel x` was two (`--chanel: …; did you mean --channel?`, `--channel: is required`), a model that reads them fixes the one by adding `channel` and keeps `chanel`.
+. *The missing parameter for an unknown one, on REST and MCP.*
+Removed 2026-12-12 (round-23 feedback, see <<feedback-23>>), as the CLI removed it in round 18.
+Decided 2026-12-11 (round-9 feedback): round 8's CLI rule holds for JSON arguments: an unknown argument that is like no parameter, where exactly one required parameter is missing, is told that one, `send_message {"to": "x", "message": "hi"}` → `to: is not a parameter of send_message; did you mean target? the parameters are target, message`, without `target: is required` besides.
+Not for `format` and `output_format`, which MCP and the `POST` route explain on their own.
+. *A name is suggested once per call.*
+Decided 2026-12-11 (round-9 feedback): a name suggested for one unknown argument is not suggested for another; kbt's `set --ptr /x --value 1` told both `--pointer`, which cannot both be right. The second unknown keeps its message without a suggestion.
+. *Abbreviations of two names name both.*
+Decided 2026-12-11 (round-9 feedback): `--rvw` for `--reviewType` and `--reviewer` is `did you mean --reviewType, --reviewer?`; up to three such names, in the declaration's order; more than three, none, a guess among many.
+Round 8 named none where two matched, which left the user with the whole list; naming the two is the help the abbreviation can give.
+Rejected: preferring the shorter name, which would answer a question the user did not settle.
+
+[[feedback-23]]
+== Decisions from the twenty-third round of downstream feedback
+
+A hint must be provably right: following it works and is what was meant; when unsure, none; a rule is removed rather than patched.
+The CLI's share (a switch given a yes or a no, an option and its value in one word, `--p` for `-p`) is in link:cli-customisation.adoc#hints[CLI customisation].
+
+. *No missing parameter for an unknown argument.*
+Decided 2026-12-12 (round-23 feedback): REST and MCP no longer tell an unknown argument the one required parameter that is missing (round 9's rule above); the CLI dropped it in round 18.
+bcard's `set {"id": "X", "prio": "B"}` was `prio: …; did you mean key?`, and `{"id": "X", "key": "B"}` answered 200 and set nothing (`value` was meant); cardui's `cards {"bogus": 1}` was `did you mean ids?`.
+Now `prio: is not a parameter of set; the parameters are id, key, value, delete` and `key: is required`.
+Similar names and abbreviations stay (`{"chanel": "x"}` → `channel`, `{"line": 3}` → `lines`, `{"qty": 1}` → `quantity`), and so does "counted once" for them.
+*Lost:* `send_message {"to": "x"}` → `did you mean target?`, which only that rule gave (`to` is no misspelling or abbreviation of `target`); it is `to: is not a parameter of send_message; the parameters are target, message` and `target: is required`.
+. *A lone string with the separator.*
+Decided 2026-12-12 (round-23 feedback): a JSON string with the separator in it, sent for a `ListParam` that `split()`s and `acceptSingle()`, is refused, whether or not it would be a valid item: `hideTypes: is one string with "," in it; to give several, send an array: ["java","dir"]`, `BAD_ARGUMENT`, rule `type` (a secret's values are not shown).
+adir's `searchItems {"hideTypes": "java,dir"}` hid nothing (no type is `java,dir`), where the CLI's `-H java,dir` hides both.
+An array is never split: `["java,dir"]` is one item, as before; a list whose items may contain the separator should not declare `split`.
+No test relied on the lone string being accepted; the round-3 test of an enum list now gets this message in place of `must be one of …; got "open,done"; to give several, …`.
+. *Text that is no JSON.*
+Decided 2026-12-12 (round-23 feedback): text for an object or array parameter (the CLI, a text transport, LENIENT) that starts as JSON does, with `{` or `[`, and does not parse says why: `--json: is not JSON: Unexpected character ('e' (code 101)): was expecting double-quote to start field name (line 1, column 2)` for `--json "{email: 'z'}"`, a trailing comma or a missing `]` alike (a secret gets the line and column only).
+Valid JSON of the other shape is still `must be an array, got …`, and text that does not start so `must be an object, got "hello"`.
+
+[[direct-calls]]
+=== Calling an executor directly
+
+Migration note for 2.1.0.
+`IExecutor.execute` is what the adapters call *after* they have prepared and checked the arguments: a direct call from Java, a test say, skips both.
+It gets no defaults, no canonical enum values, no validation and no resolution of errors.
+
+* In tests, call through `Executors.validated(executor)`: it prepares, validates, runs and resolves as REST, the CLI and MCP do, and returns violations as `ArgumentErrors`.
+* For arguments as the CLI would give them (`"5"` for an integer, a list of texts), pass `TextArguments.of(Map.of("levels", "5"))`; any other map counts as JSON values.
+* An executor that keeps a fallback for direct Java callers (`args.getOrDefault("levels", 3)`) should take it from one shared constant that the declaration uses too, `static final int DEFAULT_LEVELS = 3;` in `defaultValue(DEFAULT_LEVELS)` and in the fallback, so that the two cannot drift apart.
+Better still, drop the fallback and call through `Executors.validated`.
+
+[[migration-notes]]
+=== Changing a declaration
+
+Validation makes the declared type a contract.
+Changing it can break clients that worked before:
+
+* A string parameter that becomes an integer (`stringType()` → `integerType()`) rejects `"5"` from a JSON body or MCP (`must be a JSON integer, got the string "5"`); text transports (CLI, query, path, header, cookie) are unaffected.
+Clients that send JSON must send `5`.
+The reverse is safe: STRICT accepts `5` for a string and passes `"5"` on.
+* A list that gains `minSize`, an enum that loses a value, a pattern that gets stricter: each rejects calls that passed.
+* `acceptSingle()`, `split()`, `caseInsensitive()` and synonyms only accept more.
+Their schemas change shape (`anyOf`, see <<feedback-3>>): a client generated from the old schema should be generated again.
+
+[[any-type]]
+=== `anyType()`: JSON text or a JSON string
+
+`anyType()` takes any JSON value, and the transports deliver it differently:
+
+* On JSON transports (a REST body, MCP) the value is JSON already: `{"value": 42}` gives the executor the number 42, `{"value": "42"}` the string `"42"`, `{"value": {"a": 1}}` a `Map`.
+* On the CLI everything is text: `--value 42`, `--value '"42"'` and `--value '{"a":1}'` reach a local executor as the text typed.
+A `RemoteRestExecutor` sends that text as the JSON it stands for where it is JSON (`42`, `"42"`, `{"a":1}`), else as a JSON string (`--value hello` → `"hello"`), through `TextForms`.
+So an executor that wants a JSON value from the CLI parses the text itself; one that wants a string where the text is JSON, such as `42`, cannot tell it from a number on the CLI, and declares `stringType()` instead.
+
+[[feedback-29]]
+== Decisions from the twenty-ninth round of downstream feedback
+
+Nothing may succeed without doing what was asked; refuse rather than guess; a hint must be provably right.
+
+. *A number beyond a double where no number type speaks for it.*
+Decided 2026-12-12 (round-29 feedback): `1e400`, which JSON reads as an infinite double, is refused anywhere in an argument where no `numberType()` or `integerType()` speaks for it: an `anyType()` value, a property an object does not declare, an item of either, at any depth; `json.data.n: is too large; at most 1.7976931348623157E308` (rule `maximum`; `-1e400` is `is too small; at least -1.7976931348623157E308`, rule `minimum`), with the path to the value, `BAD_ARGUMENT`.
+kbt's `set … -j 1e400` exited 0 and REST `set {"json":1e400}` answered 200, and the executor stored the string `"Infinity"`; `add -j '{"id":"Zed","data":{"n":1e400}}'` the same inside an object.
+On the CLI, text for an `anyType()` parameter that is JSON (`1e400`, `{"n":1e400}`) is read to find it; text that is no JSON (`Infinity`) stays text.
+Reading such a number exactly (`BigDecimal`) was considered and not taken: no other number of a JSON transport reaches an executor so, and round 28 refuses it for a `numberType()` already.
+A whole number of any size is read exactly (a `BigInteger`) and passes as before.
+`TextForms` sends `1e400` as the number typed (a `BigDecimal`), never as `"Infinity"`, so that a server refuses it too.
+Validation `OFF` checks nothing, as for round 28's number types.
+. *A body that is not valid UTF-8.*
+Decided 2026-12-12 (round-29 feedback): a request body is decoded strictly (`CodingErrorAction.REPORT`), in the charset its `Content-Type` names, UTF-8 where it names none; Javalin's `ctx.body()` replaced invalid bytes with U+FFFD, and `{"q":"caf\xe9"}` searched for `caf<U+FFFD>` with 200.
+REST (`POST /api/operations/{name}`, and a body parameter of an operation's own route, JSON or text) answers `400 BAD_ARGUMENT`, `The body is not valid UTF-8 (byte 10); send UTF-8, or name its charset`, the byte counted from 1; a body in a charset the request names (`application/json; charset=ISO-8859-1`) is read in it; a charset Java does not know is `The body's charset "x" is not known; send UTF-8`.
+MCP reads each message so, on every transport (a stdio line, read as bytes; a Streamable HTTP body; an SSE `POST`): `-32700 Parse error: the request is not valid UTF-8 (byte 94)`, `id` null, nothing run (`McpHandler.handle(byte[], charset, session)`, `com.calpano.uniapi.adapter.BodyText`).
+The CLI's @-files are read by picocli, not uni-api, and are off unless `expandAtFiles(true)`; they are not changed.
+. *MCP arguments outside `params.arguments`.*
+Decided 2026-12-12 (round-29 feedback), amending round 24 (<<feedback-24>>): a `tools/call` without `arguments` (or with `null`) whose `params` hold them elsewhere beyond doubt is `-32602 Invalid params: arguments is missing; did you mean "arguments" instead of "args"?` where exactly one other key holds an object, not empty, whose every key is a parameter of the tool (`args`, `input`, `parameters`, any name), and no other key is a parameter; `… arguments is missing; the tool's arguments go in params.arguments` where every key besides `name` and `_meta` is a parameter of the tool (flattened).
+kbt's `{"name": "search", "args": {"query": "x"}}` ran search without a query.
+Anything less certain stays a call without arguments, as before: `_meta`, a key that is no parameter beside the others, an empty object, an object with a key that is no parameter, two such objects; `params` beside `arguments` are not looked at.
+
+`RemoteRestExecutor`'s share of round 29 (a `BAD_ARGUMENT` about another declaration, a page of HTML, 405 and 501, a base URL that ends in `/api`) is in link:api-wide-errors.adoc#remote-not-this-api[API-wide errors].
+`shannon send_message 999999 hi` was reported without the `Try '… --help'` line; it has it with uni-api as it stands (also with shannon's jar), for every spelling tried, and `RoundTwentyNineFeedbackTest` keeps it so.
+No test changed; `RoundTwentyNineFeedbackTest` holds the repros of round 29.
+
+[[feedback-28]]
+== Decisions from the twenty-eighth round of downstream feedback
+
+Nothing may succeed without doing what was asked; a hint must be provably right (following it works and is what was meant); when unsure, no hint.
+The CLI's share (a split part that is an array's JSON text, the array-text hint naming every item, `--version=<value>` beside a similar option) is in link:cli-customisation.adoc#decisions[CLI customisation].
+
+. *An item that is an array's JSON text.*
+Decided 2026-12-12 (round-28 feedback): an item of a JSON array sent over REST or MCP, for a list or array whose items are scalars (strings, secrets, integers, numbers, booleans), that `JsonText.STRICT` reads as exactly one JSON array is refused, `BAD_ARGUMENT`, rule `type`: `items[0]: is the JSON text of an array; send its items as items of items`.
+adir's `historyForget {"items":["[\"a.txt\"]"]}` answered 200 and forgot nothing.
+Round 26 refused such a string sent alone (<<feedback-26>>); an item of an array was not checked.
+Near-JSON text (`"['a.txt']"`, `"[a.txt]"`, `"[\"a.txt\",]"`) is not refused: such strings can be legitimate values, a title or a file name, and no hint about them would be provably right.
+Items of `anyType()`, and of arrays or objects, take the text as before; a string item of an inner array of strings is refused there, `matrix[0][0]: … as items of matrix[0]`.
+. *The split hint only where it works, and whole.*
+Decided 2026-12-12 (round-28 feedback): the round-23 hint `to give several, send an array: […]` gives its example only where every item of the array it proposes is valid and the list takes as many: bcard's `{"status":"open,nope"}` was told `send an array: ["open","nope"]`, which fails; it is `status: is one string with "," in it; to give several, send an array`, still refused.
+For an item of a larger array the example is the whole array, each refused item with the separator spread in its place: `{"status":["open,done","unknown"]}` → `send an array: ["open","done","unknown"]` (it was `["open","done"]`, which, followed, drops `"unknown"`); `{"status":["open,done","nope"]}` gets no hint.
+The hint is added to the first such item's violation only.
+. *A number beyond its type.*
+Decided 2026-12-12 (round-28 feedback; cosmetic): a whole number beyond a `long` for an `integerType()`, `99999999999999999999`, is `limit: is too large; at most 9223372036854775807` (`is too small; at least -9223372036854775808`), rule `maximum` (`minimum`), where it was `must be a JSON integer`; with a declared bound, that bound (`at most 100`, `less than 100`); with an enum, `must be one of …`.
+`1E400`, which JSON reads as an infinite double, is `is too large` for an integer, and for a `numberType()` `is too large; at most 1.7976931348623157E308`; it was `got the number Infinity`.
+The value is not shown.
+The CLI's text `99999999999999999999` for an integer is told the same; `Infinity` and `NaN` typed as text are type errors as before.
+. *MCP: `params.name`, and a method similar to one.*
+Decided 2026-12-12 (round-28 feedback; cosmetic): `tools/call` without a string `params.name` (`{"tool":"search",…}`) is `-32602 Invalid params: params.name is required` (`… must be a string` for another type), where it was the tool error `Unknown operation ""`; an unknown method similar to one the handler answers is `-32601 Method not found: tools/calls; did you mean tools/call?` (`tool/call` too).
+
+`RemoteRestExecutor`'s share of round 28 (an answer that is not this API's, an invalid base URL) is in link:api-wide-errors.adoc#remote-not-this-api[API-wide errors].
+`RoundTwentyEightFeedbackTest` holds the repros of round 28.
+
+[[feedback-27]]
+== Decisions from the twenty-seventh round of downstream feedback
+
+Nothing may succeed without doing what was asked; a hint must be provably right (following it works and is what was meant); when unsure, no hint.
+The CLI's share (a list option given an array's JSON text, `--help` and `--version` only where they would work, another command's alias for the other case of a short alias) is in link:cli-customisation.adoc#decisions[CLI customisation].
+
+. *An array's JSON text on the CLI.*
+Decided 2026-12-12 (round-27 feedback): a list option of scalar items given the JSON text of exactly one array is refused, `--items: is the JSON text of an array; give each item as its own --items (--items a.txt --items docs)`; this reverses round 26's "the CLI is unchanged" (<<feedback-26>>), since agents that read the array schema of REST or MCP use the CLI and type the array.
+adir's `historyForget -r T -i '["a.txt"]'` exited 0 and forgot nothing.
+A REST query, header or cookie value is not checked so: only the CLI was reported.
+. *No array of JSON texts in the split hint.*
+Decided 2026-12-12 (round-27 feedback): the round-23 hint `to give several, send an array: […]` is not given where a part of the string split at the separator, the string itself, or the string read as JSON values separated by commas, is the JSON text of an array or object: adir's REST `historyForget {"items":"[\"a.txt\"],[\"docs\"]"}` was told `send an array: ["[\"a.txt\"]","[\"docs\"]"]`, an array of JSON texts, which followed forgets nothing.
+Such a lone string is now `items: must be a JSON array, got the string "[\"a.txt\"],[\"docs\"]"`, `BAD_ARGUMENT`, rule `type`, without a hint (round 26's `send the array itself, not its JSON text` does not fit: the text is no one array); an item of a JSON array gets no split hint either, and the round-25 `separate them with ","` hint none where a part is such text.
+. *Whole numbers for integers reach the executor as integers.*
+Decided 2026-12-12 (round-27 feedback): a JSON number that is whole, `1.0` or `1e2`, which JSON Schema and the validator accept for an `integerType()`, reaches the executor as an `Integer` (a `Long` beyond its range), as a JSON `1` does (Jackson's own choice, unchanged since 2.0.0); before, it was the `Double` `1.0`, and an executor that read `((Number) v).toString()` or compared with `Integer` got it wrong.
+`Arguments.prepare` does it on every JSON transport (the REST body of `POST /api/operations/{name}` and of an operation's own route, MCP), in `STRICT` and `LENIENT`, inside objects and lists; `numberType()` keeps what came (`2` stays `Integer`, `0.5` `Double`).
+The CLI and the other text transports hand over text, or read an integer with `Long.parseLong`, and refuse `1.0` as before.
+A message about such a value shows it as the integer: `must be at least 5, got 1`.
+. *A byte-order mark.*
+Decided 2026-12-12 (round-27 feedback; cosmetic): a JSON body that starts with a UTF-8 byte-order mark is `400 BAD_ARGUMENT`, `The body starts with a byte-order mark; send UTF-8 without one` (was `The body is not valid JSON (line 1, column 2)` on `POST /api/operations/{name}`); an operation's own route, where the parser skipped it but the checks for more after the value and for a key given twice did not, refuses it the same, nothing run; an MCP message is `-32700 Parse error: the request starts with a byte-order mark; send UTF-8 without one`.
+
+`RoundTwentySevenFeedbackTest` holds the repros of round 27.
+
+[[feedback-26]]
+== Decisions from the twenty-sixth round of downstream feedback
+
+No request may succeed without doing what was asked; a hint must be provably right; when unsure, no hint.
+The CLI's share is in link:cli-customisation.adoc#hints[CLI customisation].
+
+. *An array's JSON text as the lone string of a list.*
+Decided 2026-12-12 (round-26 feedback): a lone JSON string sent over REST or MCP for a list or array that `acceptSingle()`, with or without `split()`, that is the JSON text of exactly one array (`"[\"a.txt\"]"`, `"[\"a.txt\",\"docs\"]"`, `"[]"`) is refused before it is wrapped as one item, `items: must be a JSON array, got the string "[\"a.txt\"]"; send the array itself, not its JSON text`, `BAD_ARGUMENT`, rule `type` (a secret's: `got a string`).
+adir's `historyForget {"items":"[\"a.txt\"]"}` answered 200 and forgot nothing, the one item being the text itself; `itemTypes {"ids":"[\"a.txt\",\"docs\"]"}` and kbt's `merge {"ids":"[\"Carol\",\"Person\"]"}` got the round-23 split hint with an array of the text's halves; adir's `concepts {"paths":"[\"docs=off\"]"}` was told the item's pattern.
+The check comes before the split hint and before the item's own checks.
+"Exactly one array" is what `parseJson` reads with `JsonText.STRICT`: text that is no JSON (`[WIP] title`), that goes on after its value (`[1] [2]`), an object's text, or `a,b` is one item, or the split hint, as before.
+A list whose items are themselves arrays or `anyType()` takes the string as before, as an item may be that text.
+The CLI was left unchanged, its value being text; round 27 refuses it there too (<<feedback-27>>).
+. *A blank value is told only that.*
+Decided 2026-12-12 (round-26 feedback; cosmetic): a `notBlank()` string that is blank is not checked against its pattern as well: adir's `keysBind -w "  "` is `--word: must not be blank` alone.
+
+`RoundTwentySixFeedbackTest` holds the repros of round 26.
+
+[[feedback-25]]
+== Decisions from the twenty-fifth round of downstream feedback
+
+No request may succeed without doing what was asked; a hint must be provably right; prefer refusing over guessing.
+The CLI's share is also in link:cli-customisation.adoc#decisions[CLI customisation].
+
+. *JSON text holds one value.*
+Decided 2026-12-12 (round-25 feedback): wherever a caller's JSON is read, the end of the input must follow its value; white space may.
+Jackson reads one value and ignores what follows without a word, so `{…}&{"limit":0}`, `{…} {…}`, `{…},{…}` and `{…}garbage` did the first half of what was sent.
+`JsonText.trailing` finds where the text goes on; `JsonText.ONE_VALUE` and `JsonText.STRICT` (also no key twice) are mappers with `FAIL_ON_TRAILING_TOKENS`.
+** REST: the body of `POST /api/operations/{name}`, and a JSON body parameter of an operation's own route, is `400 BAD_ARGUMENT`, `The body has more after its JSON value (line 1, column 16)`, nothing run.
+** JSON text of an object, array or `anyType()` argument (the CLI, a text transport): `--json: has more after its JSON value (column 14)`, rule `type`; `(line L, column C)` where it is not on the first line.
+** MCP, on every transport (a stdio line, a Streamable HTTP body, an SSE `POST`): a message holding more than one JSON value is `-32700 Parse error: the request has more after its JSON value (line 1, column 102); send one message, or a batch as one JSON array`, with `id` null, nothing run; Streamable HTTP reads no `id` or `initialize` from such a body. A batch is one array and stays allowed.
+. *`anyType()` JSON text, and `TextForms`.*
+Decided 2026-12-12 (round-25 feedback): text for an `anyType()` parameter that starts as JSON does (`{` or `[`) and whose first value parses is refused where it goes on after that value or gives a key twice: adir's `saveLenses -c '{"lenses":[],"lenses":[{"name":"x"}]}'` exited 0, where the REST form was refused; now `--config.lenses: is given more than once`.
+Text that is no JSON (`[WIP] title`) stays text.
+`TextForms.toJson` reads JSON text with `JsonText.STRICT`: text that goes on or gives a key twice is left as it is, for the server to refuse, so that `RemoteRestExecutor` never sends half of what was typed.
+. *Suggestions for very short values.*
+Decided 2026-12-12 (round-25 feedback): `Suggestions.similar`, shared by enum values (CLI, REST, MCP), option and parameter names, and operations, suggests for what was typed with two characters or fewer only another case or a swap of its two; a suggestion that needs a substitution needs fewer edits than half of what was typed.
+bcard's `issues --size xs` was `did you mean XL?`, the opposite size; now none.
+`Succes` → `success`, `rando` → `random`, `reed` → `red`, `qeury` → `query`, `depht` → `depth`, `mesage` → `message` and `rad` → `red` stay.
+Option names are decided the same: `--al` is no longer told `--all`.
+. *An object's JSON text sent as a string.*
+Decided 2026-12-12 (round-25 feedback; cosmetic): an object or array parameter sent over REST or MCP as its JSON text, `"json": "{\"email\":\"x\"}"`, `"patches": "[…]"`, adds `; send the object itself, not its JSON text` (`the array itself`) to `must be a JSON object, got the string …`, only where the string is one JSON value of that shape.
+. *An empty item; another separator.*
+Decided 2026-12-12 (round-25 feedback; cosmetic): an empty item of a split list before another, `--status=open,,done`, is told where it is, `--status[1]: must be one of open, done; got an empty item`; a value of a list that splits at `,` with items separated by white space or `;` (`"open done"`, `"open; done"`) adds `; to give several, separate them with ","`, only where every part is a valid item.
+. *A case-only operation match.*
+Decided 2026-12-12 (round-25 feedback; cosmetic): what differs from a name only in case is suggested alone: `POST /api/operations/Issues` is `Unknown operation "Issues"; did you mean issues?` (was `issues, issue`).
+
+Changed tests: `RoundFourFeedbackTest` (`--al` is no longer told `--all`), `RoundTwentyFourFeedbackTest` (`--prio ,A` says `--prio[0]: …; got an empty item`).
+`RoundTwentyFiveFeedbackTest` holds the repros of round 25.
+
+[[feedback-24]]
+== Decisions from the twenty-fourth round of downstream feedback
+
+No request may succeed without doing what was asked; a hint must be provably right; refusing is better than guessing.
+The CLI's share (trimmed items, a value with no item, `usageError` with the words, `@-files are not read`) is also in link:cli-customisation.adoc#decisions[CLI customisation].
+
+. *MCP `arguments` that are no JSON object.*
+Decided 2026-12-12 (round-24 feedback): `tools/call` with `arguments` missing or `null` has none, as before; anything else that is no JSON object is a tool error with `isError`, `BAD_ARGUMENT` as the API declares it: `arguments must be a JSON object, got a string; send the object itself, not its JSON text` where the string is the text of an object (OpenAI-style), else `got a string`, `got an array`, `got a number`, `got a boolean`.
+kbt's `{"name": "search", "arguments": "{\"q\":\"x\"}"}` ran search with an empty query; `"arguments": ["x"]` the same.
+An unknown tool is told first.
+A misspelt `"args"` beside no `arguments` stays a call without arguments: MCP's `params` may carry other keys (`_meta`), and refusing unknown ones is not the specification's.
+Amended 2026-12-12 (round-29 feedback, <<feedback-29>>): where such a key holds an object of the tool's parameters, or the parameters are flattened into `params`, beyond doubt, the call is refused, `-32602 Invalid params: arguments is missing; did you mean "arguments" instead of "args"?`; other keys stay allowed.
+. *A JSON key given twice.*
+Decided 2026-12-12 (round-24 feedback): a key given twice in one object of a REST body (`POST /api/operations/{name}`, and a JSON body parameter of an operation's own route), of MCP `arguments`, or of JSON text for an object or array parameter (the CLI, a text transport) is refused, `BAD_ARGUMENT`, rule `duplicate`, nothing run: `plan: is given more than once`, `filter.status: is given more than once` inside an object, `order[0].a` inside an array; REST 400 with `details`, MCP a tool error, the CLI exit 2 (`--filter.status: …`).
+backstart-mock's `grant {"plan": "team", "plan": "basic"}` answered 200 and granted basic; adir's `findFiles {"limit": "x", "limit": 3}` answered 200.
+Jackson keeps the last key without a word; `JsonDuplicates` finds them on the text, before the tree is read, so that each is told with where it is (Jackson's `STRICT_DUPLICATE_DETECTION` would fail the whole parse with the parser's words; it is on for JSON text an argument carries).
+In MCP, a key of the message given twice (`"method"`), or of a tool call's `params` (`{"name": "grant", "name": "revoke"}`), is `-32600 Invalid Request: params.name is given more than once`; `arguments` given twice is `arguments is given more than once`; other methods' `params` are not checked, as nothing a duplicate there could change is done.
+For a REST body and MCP `arguments`, validation `OFF` does not turn it off: it is no check of the declaration, but of what was sent; JSON text in an argument is checked by the validator, and so not in `OFF`.
+. *Never a parameter already given.*
+Decided 2026-12-12 (round-24 feedback): an unknown argument is not told a parameter that the call gives already: `{"plan": "team", "plann": "basic"}` is `plann: is not a parameter of grant; the parameters are plan, quantity` (was `did you mean plan?`, which would only give `plan` twice); a parameter there only by its default is not given, and still told.
+The CLI the same, for an option that takes one value (a list may be given again).
+. *Lists that split.*
+Decided 2026-12-12 (round-24 feedback), `SplitItems`, the same on the CLI, in a REST query, header or cookie, and in the hint for a lone JSON string:
+** each item is trimmed: `-H "java, dir"` is `java` and `dir`, `?prio=A,%20B` `A` and `B`; the hint for `{"hideTypes": "contains, has type"}` is `send an array: ["contains","has type"]` (was `["contains"," has type"]`, which, followed, failed again). A list that declares `split` holds words a person types after a separator: no test relied on an item with spaces around it, and none was found downstream; a list whose items may start or end with a space should not declare `split`.
+** a value that is not empty and has no item, `--prio=,`, `?prio=,,`, `{"hideTypes": ","}`, is refused, `has no item, got ","`, rule `type` (it was an empty list that did nothing, and the JSON hint said `send an array: ["",""]`); a lone string with no item gets no array hint.
+** empty items at the end are dropped, so a single trailing separator, `A,`, is `[A]` (as picocli did on the CLI; REST's query kept `""` until now); an empty item before another (`,A`, `A,,B`) and the empty value (`--prio=`) are judged by the item type as before, `must be one of A, B; got ""`.
+JSON arrays are never split or trimmed.
+. *A key that is no plain word is quoted.*
+Decided 2026-12-12 (round-24 feedback; cosmetic): an unknown or duplicate key that is no plain word is quoted in the message, `"tenant ": is not a parameter of user; did you mean tenant? …` (was `tenant : …`); `details` keep it as sent, `"parameter": "tenant "`.
+
+Changed test: `RoundSevenFeedbackTest` (a body that gives `path` does not get `pth` told `did you mean path?`).
+`RoundTwentyFourFeedbackTest` holds the repros of round 24.
+
+[[feedback-10]]
+== Decisions from the tenth round of downstream feedback
+
+The tenth round found nothing in argument validation itself.
+Its decisions are in link:api-wide-errors.adoc#decisions[API-wide errors] (`host.docker.internal` and `allowedLoopbackHosts(..)`, DNS rebinding through a container's published port, the wording of `FORBIDDEN_HOST`, a quiet bind warning, the logging provider), link:content-negotiation.adoc#mcp[content negotiation] (optional properties without `null` in every JSON rendering) and link:cli-customisation.adoc#decisions[CLI customisation] (an unknown command with `--help`), all decided 2026-12-11 (round-10 feedback).
+
+[[implementation]]
+== Implementation notes
+
+Where 2.1.0 fills in what the design leaves open:
+
+* The classes are in `com.calpano.uniapi.validation`: `ArgumentValidator`, `Violation`, `ArgumentErrors`, `Validation`, `TextForms`, `JsonDuplicates` and `JsonText`.
+`ArgumentValidator.check` takes a `Predicate<String>` that says which arguments came as text; `checkValue` checks one value against one type.
+* The adapters resolve the `ArgumentErrors` through `resolveError` for status, exit code and message, and take the `details` from the `ArgumentErrors` they raised: `resolveError` returns a plain `OperationError`.
+* Messages: `is required`, `must not be null`, `must be an integer, got "x"` (text) or `must be a JSON integer, got the string "x"` (JSON), `must be one of a, b; got "c"`, `must be at least 1, got 0`, `must be at most 3 characters long, got "abcd"`, `does not match the pattern p, got "x"`, `must be a date (RFC 3339 full-date, …)`, `must have at least 1 item, got 0`, `is not allowed; the properties are a, b`, `is not a parameter of grant; did you mean quantity? the parameters are …`.
+A property whose name is not a plain word is written `order["odd name"]`.
+With 20 violations the count line says `20 or more invalid arguments`.
+* A missing `Flag` is not missing on a text transport: the CLI and a query string say `false` by leaving it out.
+* LENIENT also checks the `required` properties of objects: the design lists "required" without saying which.
+* A pattern Java cannot compile is a `pattern` violation in STRICT.
+* Formats apply to strings only: `IntegerType` and `NumberType` have no `format` in the model, so `int32` and `int64` are checked on strings that carry them.
+* JSON of the model: `"additionalProperties": true` for allowed, `"additionalPropertiesForbidden": true` for forbidden, nothing when not said; `"additionalProperties": false`, as 2.0.0 wrote it, reads as not said.
+* The importer reads an `additionalProperties` schema as `true`, and OpenAPI 3.1's boolean schemas as their value.
+An `allOf` allows extra properties if a part does, else forbids them if a part does.
+* `JsonSchemas` is the one schema writer of the live document and MCP; `OpenApiExporter` keeps its swagger models, and writes integer and number `enum`s and `additionalProperties: false` now too.
+MCP puts the named types an operation uses under `$defs` and refers to them with `$ref`.
+The `POST` route's body schema and the MCP `inputSchema` say `additionalProperties: false` when the executor is STRICT.
+An object type that does not say is written without `additionalProperties`, as the exporter writes it, although STRICT rejects extra properties where it declares properties: the oracle test names that case.
+* `required` in the schemas leaves out parameters with `source() == AUTH` and secret parameters, as the validator exempts them.
+* `ArgumentParser`'s conversion failures throw `ArgumentParser.BadArgument` with a `Violation`, so they also carry `details`.
+A body that is no JSON object on the `POST` route, and a JSON body that does not parse on an operation's own route, are `BAD_ARGUMENT`.
+* The CLI marks required options and positionals as required for picocli, so that the usage line shows them without brackets and the option list with `*`; a missing one comes to `usageError`, which hands it to the validator, so that it is reported with every other violation as before.
+In OFF nothing is marked.
+The arguments picocli could not match (`getUnmatchedArguments()`, also when a required one is missing) join the validator's violations with rule `unknown`: `--pattern: is not a parameter of findFiles; the options are --root, --query`, in every mode, OFF included (see link:cli-customisation.adoc#commands[CLI customisation]).
+* `Arguments.prepare(def, op, args, mode)` runs in every adapter before the check: it drops `null` for optional parameters, turns numbers and booleans into text for strings in STRICT, and canonicalizes enum values in STRICT and LENIENT, inside real maps and lists to any depth; it does not parse the CLI's JSON text.
+* `ExecutionOutcome.badArgument(message)` and `badArgument(parameter, message)` let an executor answer `BAD_ARGUMENT` for what the declaration cannot say; the second carries a `Violation` with rule `invalid`, so REST lists it in `details` (see link:api-wide-errors.adoc#bad-argument[API-wide errors]).
+* `RemoteRestExecutor` sends the arguments of the `POST` route and a JSON body through `TextForms.toJson` when they are `TextArguments`, so that a CLI in front of it does not send `"5"` for an integer to a STRICT server; JSON arguments go as they are.
+A wrapper executor that copies the arguments keeps the mark with `TextArguments.of(copy)` where the original was `TextArguments`.
+A request it cannot build is `BAD_ARGUMENT`.
+* Tests: `ArgumentValidatorTest`, `ArgumentValidationAdaptersTest`, `ArgumentValidationOracleTest` (527 values, no disagreement besides the named ones), `DownstreamFeedbackTest` (the decisions of <<feedback>>), `RoundTwoFeedbackTest` (those of <<feedback-2>> and of the round-2 decisions in the other two designs), `RoundThreeFeedbackTest` (those of <<feedback-3>> and the round-3 decisions in the other two), `RoundFourFeedbackTest` (those of <<feedback-4>> and the round-4 decisions in the other two), `RoundFiveFeedbackTest` (those of <<feedback-5>> and the round-5 decisions in the other two), `RoundSixFeedbackTest` (those of <<feedback-6>> and the round-6 decisions in the other two), `RoundSevenFeedbackTest` (those of <<feedback-7>> and the round-7 decisions in the other three), `RoundEightFeedbackTest` (those of <<feedback-8>> and the round-8 decisions in the other three), `RoundNineFeedbackTest` (those of <<feedback-9>> and the round-9 decisions in the other three, the guard against cross-site requests and the `outputSchema` checked with networknt among them), `RoundTwentyThreeFeedbackTest` (the round-23 decisions of <<feedback-23>> and of the CLI's share), `RoundTwentyFourFeedbackTest` (the round-24 decisions of <<feedback-24>> and of the CLI's share), `RoundTwentyFiveFeedbackTest` (the round-25 decisions of <<feedback-25>> and of the CLI's share), `RoundTwentySixFeedbackTest` (the round-26 decisions of <<feedback-26>> and of the CLI's share), `RoundTwentySevenFeedbackTest` (the round-27 decisions of <<feedback-27>> and of the CLI's share), `RoundTwentyEightFeedbackTest` (the round-28 decisions of <<feedback-28>>, of the CLI's share and of `RemoteRestExecutor`'s), `RoundTenFeedbackTest` (the round-10 decisions of <<feedback-10>>: the guard's decisions on synthetic local and remote arrivals, `Host` and `Origin`, and REST's and the CLI's JSON checked against the live and the exported OpenAPI with networknt), `ImportedExamplesValidationTest` (785 parameter examples from 49 specs: STRICT rejects 5, all `date-time` examples that are not RFC 3339; LENIENT none) and `AdditionalPropertiesTest`.
+
+[[feedback-30]]
+== Decisions from the thirtieth round of downstream feedback
+
+. *Half of a surrogate pair.*
+Decided 2026-12-12 (round-30 feedback): a string that holds half of a surrogate pair, the JSON escape `"\ud83c"` without its other half, is refused in any string value or object key of an argument, at any depth: `q: has half of a surrogate pair (\ud83c) at character 3; send whole characters` (rule `unicode`, the character counted in UTF-16 units from 1), and for a key `doc: has a key, "x \ud83c", with half of a surrogate pair …`, `BAD_ARGUMENT`.
+Such a string is valid JSON and its bytes are valid UTF-8, so neither the parser nor the strict body decoding of <<feedback-29>> refuses it; but no charset can encode it.
+adir's writes, bcard's `set` and shannon's `channel_publish` failed with 500 `UnmappableCharacterException`; cardui stored and served `?`.
+It comes from JavaScript's `slice` or Java's `substring` cutting through an emoji, or from Python's `surrogateescape`; I-JSON (RFC 7493) forbids it.
+The type checks of a parameter with such a value are skipped, so it is told once.
+The message shows the half as its escape, never the half itself, which would be written as `?`.
+`RemoteRestExecutor` refuses it before sending, `BAD_ARGUMENT`, where it sent `?`.
+The CLI can receive one after all, inside JSON text: `--json '{"firstName":"x\ud83dy"}'` holds the escape, six characters of whole text, which is half a pair only once parsed; corrected and refused since <<feedback-31>>.
+A command line itself cannot hold one: the JVM decodes it, and a byte it cannot decode becomes U+FFFD (<<feedback-31>>).
+Validation `OFF` checks nothing.
+
+[[feedback-31]]
+== Decisions from the thirty-first round of downstream feedback
+
+. *Half of a surrogate pair in JSON text.*
+Decided 2026-12-12 (round-31 feedback): JSON text from the CLI for an object, an array or `anyType()` (`--json '{"firstName":"x\ud83dy"}'`, `-j '"x\ud83dy"'`, a key `{"x\ud83d":"y"}`, an item of a list of objects) is checked as the value it stands for, as `TextForms.toJson` reads it, after the check of the text itself: `--json.firstName: has half of a surrogate pair (\ud83d) at character 2; send whole characters`, `BAD_ARGUMENT`.
+The escape is whole text, so the round-30 check passed it; kbt's local executor then failed with `IO_ERROR UnmappableCharacterException`, and backstart-mock's CLI, through `RemoteRestExecutor`, exited 0 while the server stored `x?y`.
+`RemoteRestExecutor` checks `TextArguments` as it sends them, after `TextForms.toJson`, and refuses locally with the path (`doc.firstName: …`), for the `POST` route and an operation's own path alike.
+JSON arguments (REST, MCP, a Java call) are values already: a string `"\\ud83d"` in them is a backslash and five letters, and goes as it is.
+
+. *JSON output in a charset that cannot encode it.*
+Decided 2026-12-12 (round-31 feedback): `UniApiCliRunner.forSystem` writes in the charset of standard output, which is US-ASCII under `LC_ALL=C` (cron, `env -i`, Docker without `LANG`); `--json` wrote `"Gr??e ?"`, exit 0.
+A JSON result now writes each character the output charset cannot encode as its JSON escape, `"Gr\u00f6\u00dfe \ud83d\ude80"`, which is the same JSON, read back as `Größe 🚀`; a character the charset has (`ö` in ISO-8859-1) is written as itself.
+In UTF-8 nothing changes but half of a surrogate pair, which no charset encodes, and which goes as its escape instead of `?`.
+`forSystem` takes the charset from the `PrintStream` (`PrintStream.charset()`); a runner built on a `PrintWriter` of its own is told with `outputCharset(charset)`, and without it writes as before.
+Text views are left as they are: they are for a person's terminal, which shows what its locale can, and a program asks for `--json`.
+Amended in <<feedback-32>>: a text view declared `TextView.json()`, and NDJSON, are JSON as well, and escaped the same way.
+Amended in <<feedback-33>>: other text is no longer written with `?` without a word; to a file or pipe it is refused, on a terminal it is written with a warning; and a `Rendered` document goes as its bytes.
+Error messages on standard error are text as well; since <<feedback-33>> they write what the error stream cannot encode as `\uXXXX`.
+
+. *Bytes on the command line that are no text.*
+Decided 2026-12-12 (round-31 feedback): the JVM decodes the command line before uni-api sees it, in the encoding of the locale (`sun.jnu.encoding`), and makes each byte it cannot decode U+FFFD: `bcard set -v $'J\xf6rg'` (Latin-1 typed in a UTF-8 terminal, or any non-ASCII under `LC_ALL=C`) wrote `J\uFFFDrg`, exit 0.
+REST and MCP refuse such bodies since <<feedback-29>>; the CLI now refuses a value that holds U+FFFD, rule `unicode`, `BAD_ARGUMENT`: `--value: is not valid text: the command line held bytes that are not UTF-8 (U+FFFD at character 2); check the terminal's encoding (LANG, LC_ALL)`, naming the encoding the JVM used.
+What the validator says of that parameter besides is not said: `op\uFFFDn` for an enum is not also told its values.
+Only CLI arguments are checked: over REST and MCP, U+FFFD that arrives as valid UTF-8 or as `\ufffd` is a character that was sent.
+U+FFFD typed on purpose on a command line is refused too; that is rare enough to accept, and Validation `OFF` lets it through.
+Amended in <<feedback-32>>: the message no longer says the command line held bytes that are not UTF-8, which is not known where U+FFFD is real; it says `holds U+FFFD`, what that usually comes from, and how to send it.
+
+. *Half a pair is never shown as `?`.*
+Decided 2026-12-12 (round-31 feedback): every place a message shows a name or value the caller sent shows half of a surrogate pair as its escape (`WholeCharacters.escaped`): a path through an object key, `doc["a\ud83d b"][1].c` (was `doc["a? b"]`); an unknown key, `"no\ud83dte": is not a parameter of put` (was `"no?te"`), as `ArgumentValidator.show` and `showWord` quote it; `Unknown operation "reviewNote\ud83d"` on the CLI and as an MCP tool name; MCP `Method not found: ping\ud83d; did you mean ping?`; and, as a last guard, every CLI `Error [CODE]:` line, MCP tool error and JSON-RPC error message.
+An unknown key is told as unknown, with the escape, rather than first refused for the half: it is no parameter either way.
+A JSON-RPC request whose `id` holds half a pair is `-32600 Invalid Request: id has half of a surrogate pair (\ud83d) at character 2; send whole characters` with `"id": null`: the id cannot be echoed as it came, and an echo of `?` would answer a request the client never sent.
+`WholeCharacters.find(JsonNode, path, max)` walks a Jackson tree, for executors that hold their arguments as one (cardui, backcard).
+
+. *Cosmetic.*
+Decided 2026-12-12 (round-31 feedback):
++
+* `HEAD /openapi.json` and `HEAD /openapi.yaml` answer as `GET` without the body, with its `Content-Type` (was `200 text/plain`, length 0); a wrong method on them is told `Allow: GET, HEAD`.
+* The help of a CLI on a `RemoteRestExecutor` lists `NO_ROUTE` (exit 1) and `METHOD_NOT_ALLOWED` (exit 2), which a server's answer brings back, as the API resolves them, unless the executor replaced them; a local executor raises neither.
+A wrapper (`Executors.validated`) is not recognised as remote, as for `UNREACHABLE` and `BAD_RESPONSE`.
+* A word that starts with a typographic dash (`—r`, `–-root`, `−p`: U+2014, U+2013, U+2212, and the other Unicode dashes) where `-` or `--` in their place gives exactly one option of the command is told it, `"—r": did you mean -r? (— is an em dash, not a hyphen)`; the word after it, its value, is not reported besides.
+U+2010 and U+2011 are worded anew in <<feedback-32>>, and the option named is not reported `is required` besides.
+Where neither or both give an option there is no hint, as before.
+* An unknown option that is no plain option word is quoted: `"--root:": is not a parameter of put; did you mean --root?` (was `--root::`).
+* CLI `--prio=hi` and REST `{"prio": "hi"}` are alike already: neither suggests, as `hi` is like no value; `opened` is `did you mean open?` on both (one rule, `Suggestions`). Nothing changed.
++
+`RoundThirtyOneFeedbackTest` holds the repros; `RoundSixFeedbackTest` expects `Allow: GET, HEAD` on `/openapi.json`.
+
+[[feedback-32]]
+== Decisions from the thirty-second round of downstream feedback
+
+. *JSON text views in a charset that cannot encode them.*
+Decided 2026-12-12 (round-32 feedback): <<feedback-31>> escaped JSON results for the output charset but left text views alone; a text view declared `TextView.json()` (`TextView.Kind.JSON`) is JSON too, which scripts parse without `--json`: `LC_ALL=C kbt entity … | jq .ref.id` gave `"J?rg"`, and `LC_ALL=C xweb readTree` printed ids `…/Gr??e ?` that could not be passed back, exit 0.
+The CLI now writes such a view, where uni-api renders it, with each character the output charset cannot encode as its JSON escape, as it writes a JSON result.
+NDJSON (`application/x-ndjson` and its aliases) is one JSON value per line, and is escaped the same way; that was the only other JSON the CLI writes to standard output.
+A value that presents itself (`TextPresentable`), a string result and a `Rendered` value are not JSON uni-api wrote, and are left as they are; so are the table and fields views, which are for a person, and YAML, whose escapes are not JSON's.
+Amended in <<feedback-33>>: they are not escaped, but no longer lose characters without a word either (refused to a file, a warning on a terminal); a `Rendered` value and a format the operation produces go as their bytes; and the JSON of nested values in a table or fields view is escaped.
+UTF-8 output is never changed (but half of a surrogate pair, as in round 31).
+
+. *U+FFFD that is part of the value.*
+Decided 2026-12-12 (round-32 feedback): the round-31 refusal of a CLI value holding U+FFFD also refuses a real U+FFFD in valid UTF-8: a file named `rep�lace.txt` that adir `listDir` and xweb `completePath` list themselves cannot be passed back on the command line, and the message, `the command line held bytes that are not UTF-8`, was false there.
+uni-api cannot tell the two apart: the JVM has decoded the command line before it sees it.
+The refusal stays: running with a value that silently lost its bytes is worse than refusing a rare real U+FFFD (both downstream agents met it only with files they had made for the test; none is in the user's data).
+The message now says only what is known: `--path: holds U+FFFD (at character 4), which is what the command line becomes where its bytes are not UTF-8; check the terminal's encoding (LANG, LC_ALL), or send this value over REST or MCP if U+FFFD is really part of it`, naming the encoding the JVM decoded in.
+A parameter that takes JSON text (an object, an array, `anyType()`) is also told `or write it as the escape � in the JSON text`: the escape is no U+FFFD in the text, so it passes, and is U+FFFD once parsed.
+No opt-out was added; Validation `OFF` lets it through, as before.
+
+. *Cosmetic.*
+Decided 2026-12-12 (round-32 feedback):
++
+* JSON-RPC: an `id` that is an array, an object or a boolean is no JSON-RPC id; it was echoed, and is now `-32600 Invalid Request: id must be a string, a number or null, not an array` with `"id": null`.
+A `jsonrpc` that is present and not `"2.0"` is `-32600 Invalid Request: jsonrpc must be "2.0", not "1.0"`, a `method` that is no string `-32600 … method must be a string, not a number` (was `Method not found: 5`), and none `method is required`; these echo the id.
+A message without `jsonrpc` is still taken, as MCP clients and tests omit it.
+* A dash hint names U+2010 and U+2011 by their Unicode names, against the ASCII hyphen-minus: `(‐ is U+2010 HYPHEN, not the ASCII hyphen-minus)`, where it read `(‐ is a hyphen (U+2010), not a hyphen)`. The em dash, en dash, minus sign and the others keep their wording.
+* A required option that a dash hint names is not reported `is required` besides: `"–-root": did you mean --root?` alone, where `--root: is required` followed. The hinted word and its value are no longer surplus words for the line hints either, which took `T` of `listDir –-root T` for `--path`, dropped `--path: is required`, and then showed no hint; it is told again.
+* MCP `tools/list` with a `cursor` other than `null` is `-32602 Invalid params: cursor "abc" is not one this server issued; it lists every tool at once, without a nextCursor`, as the spec says invalid cursors should be; uni-api issues no cursor, so every one is invalid. Before, the full list.
+* A `format` argument for an operation whose result has one format: MCP has dropped `"format": "json"` since round 7, as it asks for what the tool answers anyway, and refuses another value with a note; REST refused both as `format: is not a parameter`, without a word of formats.
+REST now does as MCP: on `POST /api/operations/{name}`, a `format` (or `output_format` where the operation has a parameter `format`) that names the one format, by name or media type in any case, is dropped and the call runs; any other value is refused with the note of the formats the query parameter has been told since round 8, `format: is not a parameter of fields ("csv" is not available: the result has one format, json (application/json))`.
+Amended in <<feedback-33>>: a media type with parameters (`application/json; charset=utf-8`) names the format too, `null` is no format, and MCP refuses in these words as well.
+Where the result has several formats, REST chooses with `Accept`, and a `format` in the body is refused with `(choose the result format with the Accept header: application/json, application/x-ndjson)`; MCP has a `format` argument there.
++
+`RoundThirtyTwoFeedbackTest` holds the repros; `RoundThirtyOneFeedbackTest` expects the new U+FFFD wording.
+
+[[feedback-33]]
+== Decisions from the thirty-third round of downstream feedback
+
+. *Text output in a charset that cannot hold it.*
+Decided 2026-12-12 (round-33 feedback): rounds 31 and 32 made JSON output lossless in any charset, and left the rest alone; `LC_ALL=C adir renderHtml -p 'T/Zürich ✓ 🎉.txt' > page.html` wrote `<meta charset="utf-8">` and then `<title>Z?rich ? ?.txt</title>`, exit 0.
+`renderHtml` and `stylesheet` exist to be saved to files, and cron and Docker run with a POSIX locale.
++
+* A document in its own media type goes to standard output as its bytes: a `Rendered` value (what an executor or a server wrote) and a value of a format the operation produces itself (`Formats.produced`, not one uni-api renders), where the runner has the byte stream (`forSystem`, or the constructor's `bytesOut`).
+Bytes are written as they came, text as UTF-8, as REST serves it; a final newline is added where there is none, as for every text result.
+Before, such text was decoded and encoded again in the output charset.
+A runner on a `StringWriter` writes the text as before.
++
+A string result is such a document only where it is declared with a produced format (`Formats.produced("text/html", "html")`) or returned as a `Rendered` value. adir's `renderHtml` returns a plain string, JSON with the CLI's text view: it is text, and `LC_ALL=C adir renderHtml … > page.html` is refused as the next item says, not written as bytes (corrected in <<feedback-34>>; this section read as if it were).
+* Text written in the output charset (a string result, a table or fields view, a `TextPresentable`, YAML, CSV) that holds a character the charset cannot encode is, with standard output no terminal (a file, a pipe), refused: nothing is written, `Error [RESULT_FORMAT]: the result cannot be written: standard output is US-ASCII (LANG, LC_ALL), which cannot hold "ü" (U+00FC) and 2 other characters of it; the operation ran. To write it, use a UTF-8 locale (LC_ALL=C.UTF-8), or --json`, `RESULT_FORMAT`'s exit code (1 unless declared).
+`or --json` only where the command has a JSON format.
+Amended in <<feedback-34>>: the character is named where standard error cannot show it either (`U+00FC LATIN SMALL LETTER U WITH DIAERESIS`), the other characters counted are distinct ones, the remedy names the command's own JSON switch (`--output-json`), and a `TextPresentable` is told the charset (`TextOutput`) so that only data is refused.
+On a terminal it is written as before, those characters as `?`, and `Warning: standard output is US-ASCII (LANG, LC_ALL), which cannot hold … ; shown as ?. To see it whole, use a UTF-8 locale (LC_ALL=C.UTF-8), or --json.` follows on standard error, exit 0.
++
+Why not always fail: a person's terminal that shows `?` for an accent is a nuisance the person sees, and refusing would take a readable answer away from them; a file with `?` is data lost without a word, which is what this round is about.
+Why not always warn: a script that saves the output does not read standard error, and exit 0 says the file is right.
+The message says that the operation ran, which is true and matters for one that changed something: running it again is not needed to know it failed only in writing.
+Whether standard output is a terminal is what the runner is told (`StdStreams.terminal()`, `System.console()`, and on Java 22 and later `Console.isTerminal()`, since there `System.console()` is not null for redirected streams).
+Where the output charset is unknown (a runner on a writer of its own without `outputCharset`) nothing changes; UTF-8 output never changes.
+
+. *Error messages on a standard error that cannot hold them.*
+Decided 2026-12-12 (round-33 feedback): under `LC_ALL=C` a dash hint read `"?-path": did you mean --path? (? is an en dash, not a hyphen)`.
+`forSystem` now takes the charset of standard error too (`UniApiCliRunner.errorCharset(Charset)`), and every character of what the runner writes there that the charset cannot encode is written as its escape, `\u2013`, in one place, the error writer; this covers picocli's messages and extra commands' as well.
+A dash hint names a dash the charset cannot encode by its code point and name: `"\u2013-path": did you mean --path? (U+2013 EN DASH, not a hyphen)`.
+In UTF-8 nothing changes.
+
+. *JSON in table and fields views.*
+Decided 2026-12-12 (round-33 feedback): the JSON a fields or table view (and CSV) writes for a nested value escapes what the output charset cannot encode, as a JSON result does: `visits  [{"item":"Z\u00fcrich"}]`, where it was `Z?rich`.
+`ResultRenderer.render` and `ResultOutput.of` take the charset (overloads), and `ResultRenderer.escapedFor(json, charset)` is the one escaping the CLI uses for JSON.
+
+. *`format` arguments.*
+Decided 2026-12-12 (round-33 feedback):
++
+* REST and MCP take a `format` that names the one format of the result by its media type with parameters, `"application/json; charset=utf-8"`, as they took `"application/json"`: parameters are ignored when matching, and the value is stripped of white space everywhere (`FormatNegotiator.names`; `byName` strips as well).
+* `"format": null` is no format, on REST and MCP, as `null` for an optional parameter means absent; it was refused as `format: is not a parameter`.
+An operation without a result still refuses it.
+* MCP refuses another value in REST's words, the value quoted: `format: is not a parameter of visits ("text" is not available: the result has one format, json (application/json)); the only parameter is path`, where it said `(the result has one format, json, so there is no format argument)`; and `(purge has no result to format)` for an operation without a result. One function words it for both (`FormatNegotiator.advice`). This replaces the MCP wording of round 7.
+Amended in <<feedback-34>>: one wording where the operation takes no parameters too, `format: is not a parameter of about, which takes none ("text/plain" is not available: …)`; and the CLI's `--format` takes a media type as well.
+
+. *MCP's unknown tool in `uni-api.adoc`.*
+Decided 2026-12-12 (round-33 feedback): `doc/uni-api.adoc` named an unknown tool name among the JSON-RPC protocol errors; uni-api answers it as a tool error with `isError` and `UNKNOWN_OPERATION` (the deviation documented in <<transports>>). The note now says so.
+
+. *Dash hints.*
+Decided 2026-12-12 (round-33 feedback):
++
+* An option whose short and long names are one letter (kbt `search`'s `-q` and `--q`) got no hint for `–q x`: both `-q` and `--q` gave an option, which round 31 counted as two. Two spellings of one parameter are one option now, and the hint names the one with as many dashes as typed: `"–q": did you mean -q?`, `"–-q": did you mean --q?`.
+* `usageError(command, word, knownOptions, …)`, which extra commands (`serve`, `mcp`) use, applies the same rule against `knownOptions`: `serve –-write` is `"–-write": did you mean --write? (– is an en dash, not a hyphen)`, where it was `is not expected`, and `—port` has the dash note with its did-you-mean.
+
+. *A JSON-RPC response sent by a client.*
+Decided 2026-12-12 (round-33 feedback): a message with `result` or `error` and no `method`, `{"jsonrpc":"2.0","id":11,"result":{}}`, is a response, which JSON-RPC answers with nothing; it was `-32600`.
+uni-api sends no requests, so it is dropped: stdio writes nothing, Streamable HTTP answers `202` without a body, as for a notification, and a batch has no entry for it.
+A message with neither `method` nor `result` nor `error` is `-32600` as before.
+
+. *An enum refusal of a JSON boolean or number.*
+Decided 2026-12-12 (round-33 feedback): `{"pinned": true}` for an enum was told `got "true"`, as if a string had come; on JSON transports it is now `pinned: must be one of yes, no; got the boolean true` (`got the number 1`), as type errors name a JSON value.
+`Arguments.prepare` keeps a JSON boolean or number that is no value of the enum as it came (one that is a value becomes its text, as before, and the call runs); the CLI's words are text, and say `got "true"` as before.
+
+. *A comma list sent as an array.*
+Decided 2026-12-12 (round-33 feedback): `{"ids": ["g", "j"]}` for a string parameter whose pattern has a description is told the description and what to send: `ids: must be a JSON string, got an array (ids separated by commas, such as r,r.0: send "g,j")`.
+Only where it is provably right: every item a string without a comma, and the items joined with commas pass every check of the string (enum, length, pattern, format), and are short enough to be shown whole.
+Amended in <<feedback-34>>: JSON numbers are items too.
+
+`RoundThirtyThreeFeedbackTest` holds the repros; `RoundSixFeedbackTest`, `RoundSevenFeedbackTest` and `RoundNineFeedbackTest` expect MCP's new `format` wording, `ContentNegotiationTest` a produced Markdown format on the byte stream.
+
+[[feedback-34]]
+== Decisions from the thirty-fourth round of downstream feedback
+
+. *A text view learns the output's charset.*
+Decided 2026-12-12 (round-34 feedback): round 33 refuses, `RESULT_FORMAT`, exit 1, text that a non-terminal standard output's charset cannot hold; adir's `TextPresentable` views draw tree glyphs (`▼ └─ ⏺`), so `LC_ALL=C adir listDir -p T/dir | grep x.txt` on an all-ASCII directory exited 1 with nothing written, where before the data came through with `?` for the glyphs.
+A view could not adapt: `toText(Audience)` was not told the charset.
++
+* `TextPresentable.toText(TextOutput)` is the text view for an output: `TextOutput` is a record of the `Audience` and the output's `Charset`, with `canEncode(char)`, `canEncode(CharSequence)`, `isUnicode()`, `isTerminal()` and `pick(preferred, fallback)`. By default it calls `toText(Audience)`, so an implementation of that alone compiles and works as before.
+* The CLI gives the charset of standard output (`forSystem`, `outputCharset`); REST, MCP and a runner whose output charset is unknown (a `StringWriter`) give UTF-8. `ResultRenderer.render(…, charset)` passes it on, UTF-8 for null.
+* A view should pick its decoration by it, `output.pick("▼ ", "v ")`; then only the data itself can be refused. A view that ignores it is refused as in round 33.
+* uni-api's own table and fields views draw no decoration beyond ASCII (padding, `:`, tabs, `(none)`), so they need no fallback.
++
+Rejected: the charset in `Audience`, an enum that projects compare and switch on; a class with the same constants would break their `switch`.
+
+. *`NO_ROUTE` exits as the help lists it.*
+Decided 2026-12-12 (round-34 feedback): `BACKSTART_MOCK_URL=http://localhost:PORT/api backstart-mock users -t demo` exited 2 with `No route at POST /api/api/operations/users; leave /api out of the base URL`, while `--help` listed `NO_ROUTE` under exit 1.
+The help resolves `NO_ROUTE` by its code; at run time `RemoteRestExecutor` found no declared error of that code and took the API's only 404 error, `NOT_FOUND`, exit 2.
+Now a server's answer with the code of a uni-api standard error (`StandardErrors.isStandard`: `NO_ROUTE`, `METHOD_NOT_ALLOWED`, `FORBIDDEN_ORIGIN`, `FORBIDDEN_HOST`, `UNSUPPORTED_MEDIA_TYPE`, and those of `ALL`) is resolved by that code as the executor resolves it (`resolveError`: the operation's, the API's or the executor's declaration of the code, else the standard error), which is what the help lists; never by its HTTP status.
+A route that is not there is not "no such item": that is why `NO_ROUTE` has a code of its own.
+`METHOD_NOT_ALLOWED` had the same flaw where the API declares one error of status 405; `UNREACHABLE` and `BAD_RESPONSE` raised on the client side were resolved by code already, and a server's answer with those codes now is too.
+
+. *The character in a `RESULT_FORMAT` message.*
+Decided 2026-12-12 (round-34 feedback): where standard error cannot show the character either, it is named, `which cannot hold U+00FC LATIN SMALL LETTER U WITH DIAERESIS and 2 other characters of it`, as a dash hint names a dash (`Character.getName`), where it read `"\u00fc" (U+00FC)`, the code point twice; where it can, `"ü" (U+00FC)` as before; half of a surrogate pair is `U+D83D (half of a surrogate pair)`.
+`and 2 other characters` counts distinct characters: `üüü✓✓` is `and 1 other character`.
+The remedy names the command's own JSON switch, `or --output-json` where the operation has a parameter `json`, as other hints do (`jsonOption`).
+
+. *`--format` by media type.*
+Decided 2026-12-12 (round-34 feedback): `--format application/json` was refused with `must be one of json, text`; REST and MCP take a media type since round 33.
+The CLI takes a media type naming one of the command's formats, with or without parameters and in any case (`application/json; charset=utf-8`, `Application/JSON`), as `FormatNegotiator.names` matches it; where two formats share the media type it is refused as before, as which is meant cannot be told.
+
+. *One wording of a `format` refusal.*
+Decided 2026-12-12 (round-34 feedback): REST and MCP worded a refused `format` two ways, `format: is not a parameter of about, which takes none; "text/plain" is not available: …` for an operation without parameters, and `format: is not a parameter of tree ("text/plain" is not available: …); the only parameter is path` with them.
+Now the note is always in parentheses after the clause that says what the argument is not: `format: is not a parameter of about, which takes none ("text/plain" is not available: the result has one format, json (application/json))` (`ArgumentValidator.withNote`; the CLI's `which takes no options of its own` alike). This replaces the round-9 wording of the first.
+
+. *The `--format` default in the help.*
+Decided 2026-12-12 (round-34 feedback): every command's `--format` said `Default: text (aligned on a terminal, tab-separated in a pipe)`, which is false of a string or a `TextPresentable`.
+It says so only where the result declares a table or fields view (`TextView.table`, `TextView.fields`); elsewhere `Default: text.` (a value may present itself whatever its type, so no other result is provably a table).
+
+. *Which constructor knows the terminal.*
+Decided 2026-12-12 (round-34 feedback): the three- and four-argument `UniApiCliRunner` constructors took `System.console() != null` for a terminal, which on Java 22 and later is true for redirected output; they now use the check `StdStreams.terminal()` uses (`Console.isTerminal()`). Their javadoc says: for the process's own streams use `forSystem`, as here the charsets of output and error are unknown.
+
+. *`looksLikeOption` for extra commands.*
+Decided 2026-12-12 (round-34 feedback): `UniApiCliRunner.looksLikeOption(word)` is public: `-x`, `--port`, `--port=80` and a word that starts with a typographic dash (U+2010 to U+2015, U+2212), not `-`, `--`, a negative number or a word that starts with one. A handler gives such a word to `usageError`; bcard, cardui, shannon and kbt each wrote their own. See link:cli-customisation.adoc[CLI customisation].
+
+. *A comma list of numbers sent as an array.*
+Decided 2026-12-12 (round-34 feedback): round 33's hint covers JSON numbers as items, written as JSON writes them (an integer as it is, a decimal without trailing zeros or exponent): cardui's `layout {"view":[0,0,100,100]}` is `view: must be a JSON string, got an array (…: send "0,0,100,100")`, only where the joined value passes every check of the string, as before. A boolean, null, array or object item still gives no hint.
+
+. *`id` for `ids`.*
+Decided 2026-12-12 (round-34 feedback): an unknown parameter of two characters or fewer is suggested the parameter it names with one trailing `s`, the plural of the singular typed: `id: is not a parameter of users; did you mean ids?`, `--id` → `--ids` (`Suggestions.similar`). A longer name found it already, as a name that starts with what was typed; the other rules are unchanged (`xs` is still not told `XL`).
+
+`RoundThirtyFourFeedbackTest` holds the repros; `RoundThirtyThreeFeedbackTest` (the `RESULT_FORMAT` wording; a number item is joined) and `RoundNineFeedbackTest` (one `format` wording) changed.
