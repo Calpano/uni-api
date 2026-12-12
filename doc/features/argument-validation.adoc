@@ -334,7 +334,7 @@ backstart-mock's `grant --quantity 0` is the example: the author wrote `minValue
 
 Rollout in 2.1.0:
 
-* STRICT by default, `OFF` for `RemoteRestExecutor`.
+* STRICT by default, `OFF` for `RemoteRestExecutor` (superseded: `RemoteRestExecutor` checks in the server's mode, see <<feedback>>).
 * Extra object properties are rejected in STRICT as <<additional>> says; `objectType().build()` still means "any object".
 * The CHANGELOG lists the change under "Changed", with the escape hatch.
 * Escape hatch: override `validation()` to return `LENIENT` or `OFF`, per executor.
@@ -409,6 +409,7 @@ Decided 2026-12-11: the failure path, `Error [BAD_ARGUMENT]: ...` and the resolv
 Decided 2026-12-11: tool error with `isError: true`, so the model can correct itself, in the form API-wide errors uses for all failures.
 . *Default in 2.1.0?*
 Decided 2026-12-11: STRICT for all executors except `RemoteRestExecutor`, which is `OFF`; escape hatch through `IExecutor.validation()`.
+Superseded for `RemoteRestExecutor`, which now checks in the server's mode (<<feedback>>).
 Superseded the same day by decision 4 of <<feedback>>: `RemoteRestExecutor` checks as the server does.
 . *Strictness for imported APIs?*
 Decided 2026-12-11: the executor author chooses; LENIENT is documented as the mode for imported specs. No flag in the model.

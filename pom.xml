@@ -89,7 +89,7 @@
         </dependency>
         <!-- Logging: the API only. A library does not choose the logging provider; the application adds one
              (slf4j-simple, logback, ...), and for MCP over stdio one that writes to standard error.
-             Decided 2026-12-11 (round-9 feedback); 2.1.0 had slf4j-simple at compile scope. -->
+             Decided 2026-12-11 (round-9 feedback); 2.0.0 had slf4j-simple at compile scope. -->
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
