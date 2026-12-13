@@ -4,8 +4,8 @@
 All notable changes to uni-api.
 Versions follow https://semver.org[Semantic Versioning].
 
-[[unreleased]]
-== Unreleased
+[[v2.1.1]]
+== 2.1.1 (2026-12-13)
 
 * Half of a surrogate pair in an object key of JSON text (`{"x\ud83d":1}`) is refused as JSON that is not valid, by Jackson as it reads, no longer with `has a key, … with half of a surrogate pair` (link:doc/features/argument-validation.adoc#feedback-30[round 30]).
 In a string value it is told as before.
