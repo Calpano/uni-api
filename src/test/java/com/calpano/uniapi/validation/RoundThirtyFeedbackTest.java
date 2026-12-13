@@ -140,10 +140,12 @@ class RoundThirtyFeedbackTest {
         assertThat(rest(API, "put", "{\"doc\":{\"a\":{\"b\":\"x \\ud83c\"}}}", 400)).isEqualTo("doc.a.b: " + HALF);
         assertThat(rest(API, "put", "{\"tags\":[\"ok\",\"x \\ud83c\"]}", 400)).isEqualTo("tags[1]: " + HALF);
         assertThat(rest(API, "put", "{\"any\":[\"x \\ud83c\"]}", 400)).isEqualTo("any[0]: " + HALF);
-        // a key
-        assertThat(rest(API, "put", "{\"doc\":{\"x \\ud83c\":1}}", 400))
-                .isEqualTo("doc: has a key, \"x \\ud83c\", with half of a surrogate pair (\\ud83c) at character 3; "
-                        + "send whole characters");
+        // a key in JSON text is not JSON: Jackson refuses it as it reads (2.23, jackson-core #1683; decided 2026-12-13)
+        assertThat(rest(API, "put", "{\"doc\":{\"x \\ud83c\":1}}", 400)).startsWith("The body is not valid JSON");
+        // a key that comes from no JSON text is told as such
+        assertThat(ArgumentValidator.check(API, op(API, "put"), Map.of("doc", Map.of("x \uD83C", 1)), Validation.STRICT)
+                .get(0).message()).isEqualTo("has a key, \"x \\ud83c\", with half of a surrogate pair (\\ud83c) at "
+                        + "character 3; send whole characters");
         Recorder recorder = new Recorder(API);
         assertThat(callText(recorder, "echo", "{\"q\":\"x \\ud83c\"}")).contains("q: " + HALF);
         assertThat(recorder.calls).isEmpty();

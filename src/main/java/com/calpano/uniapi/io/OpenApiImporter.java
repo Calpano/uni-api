@@ -63,6 +63,15 @@ public class OpenApiImporter {
 
     /** Parses an OpenAPI file from disk (YAML or JSON) as {@code options} allow. */
     public static ApiDefinition fromFile(Path path, ImportOptions options) {
+        return convert(parseFile(path, null), options);
+    }
+
+    /**
+     * The swagger-parser model of an OpenAPI file, a 3.2 document through the shim below; a bare
+     * {@code OpenAPIParser} gives {@code null} for 3.2, after trying Swagger 2.0 and 1.2 and logging an error.
+     * {@code resolve} {@code null} parses as {@link #fromFile} does, resolving only for external refs.
+     */
+    static OpenAPI parseFile(Path path, @Nullable Boolean resolve) {
         String location = path.toUri().toString();
         String content;
         try {
@@ -70,8 +79,9 @@ public class OpenApiImporter {
         } catch (IOException e) {
             throw new UncheckedIOException("Cannot read OpenAPI spec " + path, e);
         }
-        if (isOpenApi32(content)) return convert(requireParsed(parseAs31(content, location)), options);
-        return convert(requireParsed(new OpenAPIParser().readLocation(location, null, parseOptions(content))), options);
+        ParseOptions opts = resolve == null ? parseOptions(content) : parseOptions(resolve);
+        if (isOpenApi32(content)) return requireParsed(parseAs31(content, location, opts));
+        return requireParsed(new OpenAPIParser().readLocation(location, null, opts));
     }
 
     /** Parses an OpenAPI document from a URL string, resolving all {@code $ref}s. */
@@ -89,7 +99,7 @@ public class OpenApiImporter {
         } catch (Exception e) {
             content = null;
         }
-        if (content != null && isOpenApi32(content)) return convert(requireParsed(parseAs31(content, url)), options);
+        if (content != null && isOpenApi32(content)) return convert(requireParsed(parseAs31(content, url, parseOptions(content))), options);
         ParseOptions opts = content != null ? parseOptions(content) : parseOptions(true);
         return convert(requireParsed(new OpenAPIParser().readLocation(url, null, opts)), options);
     }
@@ -101,7 +111,7 @@ public class OpenApiImporter {
 
     /** Parses an OpenAPI document from a raw YAML/JSON string as {@code options} allow. */
     public static ApiDefinition fromString(String content, ImportOptions options) {
-        if (isOpenApi32(content)) return convert(requireParsed(parseAs31(content, null)), options);
+        if (isOpenApi32(content)) return convert(requireParsed(parseAs31(content, null, parseOptions(content))), options);
         return convert(requireParsed(new OpenAPIParser().readContents(content, null, parseOptions(content))), options);
     }
 
@@ -129,11 +139,11 @@ public class OpenApiImporter {
     }
 
     /** Parses a 3.2 document as 3.1, resolving relative {@code $ref}s against {@code location}. */
-    private static SwaggerParseResult parseAs31(String content, @Nullable String location) {
+    private static SwaggerParseResult parseAs31(String content, @Nullable String location, ParseOptions opts) {
         Matcher m = versionMatcher(content);
         if (!m.find()) throw new IllegalArgumentException("Not an OpenAPI 3.2 document");
         String as31 = content.substring(0, m.start(1)) + OAS_31 + content.substring(m.end(1));
-        return new OpenAPIV3Parser().readContents(as31, null, parseOptions(content), location);
+        return new OpenAPIV3Parser().readContents(as31, null, opts, location);
     }
 
     // ── Core conversion ───────────────────────────────────────────────────────

@@ -85,9 +85,10 @@ class RoundThirtyOneFeedbackTest {
         run = cli(echo, "put", "-j", "\"x\\ud83dy\"");
         assertThat(run.exit()).isEqualTo(2);
         assertThat(run.err()).contains(half("--any", 2));
+        // in a key it is not JSON: Jackson refuses it as it reads (2.23, jackson-core #1683; decided 2026-12-13)
         run = cli(echo, "put", "--doc", "{\"x\\ud83d\":\"y\"}");
-        assertThat(run.err()).contains("--doc: has a key, \"x\\ud83d\", with half of a surrogate pair (\\ud83d) at "
-                + "character 2; send whole characters");
+        assertThat(run.exit()).isEqualTo(2);
+        assertThat(run.err()).contains("--doc: is not JSON: Broken surrogate pair in field name");
         run = cli(echo, "put", "--docs", "{\"a\":[\"\\ud83d\"]}");
         assertThat(run.err()).contains(half("--docs[0].a[0]", 1));
         assertThat(echo.calls).isEmpty();
@@ -101,10 +102,11 @@ class RoundThirtyOneFeedbackTest {
         UniApiRestServer server = new UniApiRestServer(recorder).start(LOOPBACK, 0);
         try {
             RemoteRestExecutor remote = new RemoteRestExecutor(API, "http://" + LOOPBACK + ":" + server.port());
+            // in a key it is not JSON, sent as the text it is, as any text that is not JSON (decided 2026-12-13)
             for (Map.Entry<String, String> c : Map.of(
                     "{\"firstName\":\"x\\ud83dy\"}", half("doc.firstName", 2),
-                    "{\"x\\ud83d\":\"y\"}", "doc: has a key, \"x\\ud83d\", with half of a surrogate pair (\\ud83d) at "
-                            + "character 2; send whole characters").entrySet()) {
+                    "{\"x\\ud83d\":\"y\"}", "doc: must be a JSON object, got the string \"{\\\"x\\\\ud83d\\\":\\\"y\\\"}\"")
+                    .entrySet()) {
                 OperationError e = ((ExecutionOutcome.Failure) remote.execute(op(API, "put"),
                         TextArguments.of(Map.of("doc", c.getKey())))).error();
                 assertThat(e.code()).isEqualTo("BAD_ARGUMENT");
@@ -187,9 +189,10 @@ class RoundThirtyOneFeedbackTest {
     // ── 4. Half a pair is never shown as ? ──────────────────────────────────
 
     @Test void pathsAndNamesShowTheEscape() throws Exception {
-        assertThat(rest(API, "put", "{\"no\\ud83dte\":1}", 400)).startsWith("\"no\\ud83dte\": is not a parameter of put");
-        assertThat(rest(API, "put", "{\"doc\":{\"a\\ud83d b\":[1,{\"c\":\"\\ud83d\"}]}}", 400))
-                .contains("doc[\"a\\ud83d b\"][1].c: has half of a surrogate pair");
+        // in a key half a pair is not JSON (decided 2026-12-13); in a value it is named where it is
+        assertThat(rest(API, "put", "{\"no\\ud83dte\":1}", 400)).startsWith("The body is not valid JSON");
+        assertThat(rest(API, "put", "{\"doc\":{\"a b\":[1,{\"c\":\"\\ud83d\"}]}}", 400))
+                .contains("doc[\"a b\"][1].c: has half of a surrogate pair");
         assertThat(cli(new Echo(), "reviewNote\uD83D").err()).contains("Unknown operation \"reviewNote\\ud83d\"");
         assertThat(cli(new Echo(), "put", "--no\uD83Dte", "x").err()).contains("\"--no\\ud83dte\": is not a parameter");
     }
@@ -213,7 +216,10 @@ class RoundThirtyOneFeedbackTest {
     // ── 5. JsonNode ─────────────────────────────────────────────────────────
 
     @Test void findWalksAJacksonTree() throws Exception {
-        JsonNode tree = JSON.readTree("{\"a\":[\"ok\",{\"b\\ud83d\":\"x\\udf89\"}],\"c\":\"\\ud83d\\ude80\"}");
+        // built, not parsed: since 2.23 Jackson refuses half a pair in a key as it reads
+        com.fasterxml.jackson.databind.node.ObjectNode tree = JSON.createObjectNode();
+        tree.putArray("a").add("ok").addObject().put("b\uD83D", "x\uDF89");
+        tree.put("c", "\uD83D\uDE80");
         List<WholeCharacters.Half> found = WholeCharacters.find(tree, "doc", 10);
         assertThat(found).hasSize(2);
         assertThat(found.get(0).path()).isEqualTo("doc.a[1]");

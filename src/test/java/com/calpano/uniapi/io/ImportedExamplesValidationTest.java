@@ -11,11 +11,9 @@ import com.calpano.uniapi.validation.Validation;
 import com.calpano.uniapi.validation.Violation;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.swagger.parser.OpenAPIParser;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.PathItem;
 import io.swagger.v3.oas.models.examples.Example;
-import io.swagger.v3.parser.core.models.ParseOptions;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
@@ -30,7 +28,7 @@ import static com.google.common.truth.Truth.assertWithMessage;
 /**
  * Argument validation against what published specs say themselves: every parameter {@code example} of the
  * OpenAPI fixtures, checked against the imported model as the native route would deliver it. STRICT's
- * rejections measure what LENIENT must forgive, and are printed (in 2.1.0: 5 of 785, all date-time examples
+ * rejections measure what LENIENT must forgive, and are printed (5 of 794, all date-time examples
  * that are not RFC 3339); LENIENT must reject none.
  */
 class ImportedExamplesValidationTest {
@@ -48,9 +46,9 @@ class ImportedExamplesValidationTest {
             OpenAPI oas;
             try {
                 def = OpenApiImporter.fromFile(file, ImportOptions.addMissingPathParameters());
-                ParseOptions options = new ParseOptions();
-                options.setResolve(true);
-                oas = new OpenAPIParser().readLocation(file.toUri().toString(), null, options).getOpenAPI();
+                // resolved, so that $ref parameters show their examples; through the importer's 3.2 shim, for which
+                // a bare OpenAPIParser gives null (docker-hub.yaml)
+                oas = OpenApiImporter.parseFile(file, true);
             } catch (RuntimeException notImportable) {
                 continue;
             }
