@@ -90,6 +90,23 @@ public final class StandardErrors {
             FORBIDDEN_HOST, UNSUPPORTED_MEDIA_TYPE);
 
     /**
+     * CLI: an operation that changes state, run without {@code -y} ({@code --yes}) where no one can be asked: standard
+     * input is no terminal, or the output is {@code --json}. Nothing ran. Decided 2026-12-14 (spec-cli).
+     */
+    public static final OperationError CONFIRMATION_REQUIRED =
+            of("CONFIRMATION_REQUIRED", "The operation changes state; confirm it with -y (--yes)", 428, 2,
+                    ErrorCategory.CLIENT_INPUT);
+    /** CLI: the person answered no when asked before an operation that changes state. Nothing ran. */
+    public static final OperationError DECLINED =
+            of("DECLINED", "Not confirmed; nothing was changed", 409, 1, ErrorCategory.CLIENT_INPUT);
+
+    /**
+     * The codes only the CLI raises, about confirming an operation that changes state: {@link #CONFIRMATION_REQUIRED}
+     * and {@link #DECLINED}. Not in {@link #ALL}; reserved as {@link #ROUTES} are.
+     */
+    public static final List<OperationError> CONFIRMATION = List.of(CONFIRMATION_REQUIRED, DECLINED);
+
+    /**
      * {@link #BAD_ARGUMENT} with this message, for an executor that finds an argument wrong in a way the
      * declaration cannot say ("from must be before to"): status and exit code come from the declaration of
      * {@code BAD_ARGUMENT}, 400 and 2 unless the API changes them. See {@code ExecutionOutcome.badArgument}.
@@ -98,14 +115,15 @@ public final class StandardErrors {
         return new OperationErrorImpl(BAD_ARGUMENT.code(), message, null, null, null);
     }
 
-    /** The standard error with this code, of {@link #ALL} or {@link #ROUTES}, or null. */
+    /** The standard error with this code, of {@link #ALL}, {@link #ROUTES} or {@link #CONFIRMATION}, or null. */
     public static @Nullable OperationError byCode(String code) {
         for (OperationError e : ALL) if (e.code().equals(code)) return e;
         for (OperationError e : ROUTES) if (e.code().equals(code)) return e;
+        for (OperationError e : CONFIRMATION) if (e.code().equals(code)) return e;
         return null;
     }
 
-    /** Whether this is the code of a standard error, one of {@link #ALL} or {@link #ROUTES}: a reserved code. */
+    /** Whether this is the code of a standard error, of {@link #ALL}, {@link #ROUTES} or {@link #CONFIRMATION}: a reserved code. */
     public static boolean isStandard(String code) {
         return byCode(code) != null;
     }

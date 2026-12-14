@@ -150,19 +150,20 @@ class RoundTwentyThreeFeedbackTest {
     @Test void runnerJsonGivenANoOrAYes() {
         for (String no : List.of("off", "no", "0", "n", "disabled")) {
             Run run = run(BCARD, "issues --json " + no);
-            assertThat(run.err()).contains("\"" + no + "\": is not expected; --json is a switch; give --json=false, or "
-                    + "leave it out\n");
+            // with --json on the line, the error is JSON (spec-cli)
+            assertThat(run.err()).contains("\\\"" + no + "\\\": is not expected; --json is a switch; give --json=false, "
+                    + "or leave it out\"");
         }
-        assertThat(run(BCARD, "issues --json=off").err()).contains("give --json=false, or leave it out\n");
-        assertThat(run(BCARD, "issues --json yes").err()).contains("--json is a switch; give --json\n");
-        assertThat(run(BCARD, "issues --json=yes").err()).contains("got \"yes\"; give --json\n");
+        assertThat(run(BCARD, "issues --json=off").err()).contains("give --json=false, or leave it out\"");
+        assertThat(run(BCARD, "issues --json yes").err()).contains("--json is a switch; give --json\"");
+        assertThat(run(BCARD, "issues --json=yes").err()).contains("got \\\"yes\\\"; give --json\"");
         // following it works; true and false after it are taken (round 22)
         assertThat(run(BCARD, "issues --json false").exit()).isEqualTo(0);
         assertThat(run(BCARD, "issues --json=false").exit()).isEqualTo(0);
         assertThat(run(BCARD, "issues --json").exit()).isEqualTo(0);
         // --output-json, where the operation has a parameter json
         assertThat(run(CARDUI, "render --output-json off").err()).contains("--output-json is a switch; give "
-                + "--output-json=false, or leave it out\n");
+                + "--output-json=false, or leave it out\"");
         assertThat(run(CARDUI, "render --output-json=false").exit()).isEqualTo(0);
     }
 

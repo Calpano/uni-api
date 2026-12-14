@@ -1,0 +1,203 @@
+= CLI conventions: global flags, JSON errors, confirmation
+:toc:
+:toclevels: 2
+
+Status: implemented for 2.2.0, 2026-12-14.
+
+The CLI that uni-api generates follows spec-cli 1.3.1 (`backstart-infra/vendor/allerlai/agent/specs/spec-cli.adoc`), the interface spec for operator-facing command-line tools, with the three exceptions in <<deviations>>.
+This document says what uni-api adds to meet the spec, and what a tool built on it still has to do itself.
+
+[[gap]]
+== What 2.1 lacked
+
+A check of 2.1.1 against the spec found:
+
+.Gaps in 2.1.1
+* No `-q`/`--quiet` and no `-y`/`--yes`.
+* No confirmation: the model could not say that an operation changes state, so `delete` ran at once, with no terminal too.
+* `--json` only where the result declared two formats or more, one of them JSON, and only after the command.
+* Errors were text under `--json`: `Error [NOT_FOUND]: …` on standard error.
+* No `version` command.
+* No JSON Schema of the `--json` output that ships with the tool.
+
+[[global-flags]]
+== Global flags
+
+Every command takes these flags, before or after its name, as long as they come before `--`:
+
+[cols="1,3"]
+|===
+|Flag |Meaning
+
+|`-q`, `--quiet`
+|No warnings or notes on standard error; errors are still shown.
+The executor sees it: `TextArguments.isQuiet(args)`.
+
+|`-y`, `--yes`
+|Runs a command that changes state without asking (<<confirmation>>).
+A command that changes nothing ignores it, so a script may give it to every command.
+
+|`--json`
+|The result as JSON on standard output, and an error as JSON on standard error (<<json>>).
+|===
+
+`tool --json -q order get --id 1` is `tool order get --json --quiet --id 1`: the runner moves a global flag typed before the command to after it.
+Before a word that names no operation (an unknown command, `help`, an extra command) a global flag means nothing and is left out.
+
+An operation's own parameter keeps its name and short alias:
+
+.Collisions
+* An operation with `-q` for `--query` keeps `-q` after the command; `--quiet` is then the only form of the flag there, and `-q` before the command is still `--quiet`.
+* An operation with a parameter `json` keeps `--json`; the flag is `--output-json`, as in 2.1 (<<deviations>>).
+* An operation with a parameter `quiet` or `yes` keeps it, and has no such global flag.
+
+The root's help lists the global flags under `Global options, on every command:`.
+A command's help shows `-y, --yes` where the command changes state, and its `--json` where its result has more than one format; the rest are hidden there.
+
+[[json]]
+== JSON output
+
+[[json-everywhere]]
+=== On every command
+
+`--json` is on every command whose result uni-api renders from its value, whether or not the result declares JSON: the CLI renders the value as REST does for `application/json`.
+The formats a result declares are still its contract on REST (`Accept`) and MCP (`format`); `--json` and `--format json` are how the CLI shows the value.
+
+.What `--json` writes
+* A result uni-api renders: its JSON.
+* A command without a result: `{}`, or the value the executor returned all the same.
+* A result the operation writes itself in each of its formats (a Markdown report, a PDF): no `--json`, as before; `--json: is not a parameter of report (the result has one format, markdown, …)`.
+* A `Rendered` document returned where JSON was asked and the result declares no JSON: `RESULT_FORMAT`, `report returned a text/markdown document, which has no JSON form`.
+
+[[json-errors]]
+=== Errors
+
+Under `--json` (also `--json=true`, `--output-json`, `--format json`) an error is one JSON object on standard error, REST's error body under `error`:
+
+[source,json]
+----
+{"error":{"code":"BAD_ARGUMENT","message":"--id: is required",
+  "details":[{"parameter":"id","path":"id","rule":"required","message":"is required"}]}}
+----
+
+`details` lists the violations of a `BAD_ARGUMENT`, as REST does (`ErrorResponses.detail`).
+No `Try '… --help'` line and no usage follow, so that standard error holds JSON only.
+The exit code is the error's, as without `--json`.
+
+[[schema]]
+=== `schema`: the JSON Schema of the output
+
+The built-in command `schema` prints the JSON Schema of what `--json` writes:
+
+[cols="1,2"]
+|===
+|Command |Prints
+
+|`tool schema order get`
+|the schema of `order get --json`: the result's type, named types under `$defs`
+
+|`tool schema --error`
+|the schema of an error under `--json`
+
+|`tool schema`
+|one document for the tool: `commands` (by the words that run each), `error` and `$defs`
+|===
+
+A tool ships its schema with `tool schema > tool.schema.json`, or tells its readers to run `tool schema`; the root's help points to it.
+The schema is generated from the declaration, as the MCP `outputSchema` is, so it cannot drift from the output.
+
+[[confirmation]]
+== Confirmation
+
+[[effect]]
+=== The model: `Effect`
+
+An operation declares what calling it does to the state it works on:
+
+[source,java]
+----
+operation("delete")
+    .effect(Effect.DESTRUCTIVE)              // READ, CHANGE or DESTRUCTIVE
+    .idempotent(true)                        // optional
+    .confirmation("Delete the order {id}?")  // optional; the CLI's question
+    ...
+----
+
+Without `effect`, the HTTP method says what it can (`Effects.of(op)`):
+
+[cols="1,1"]
+|===
+|Method |Effect
+
+|`GET`, `HEAD`, `OPTIONS` |`READ`
+|`PUT`, `PATCH` |`CHANGE`
+|`DELETE` |`DESTRUCTIVE`
+|`POST`, or none |unknown
+|===
+
+An operation of unknown effect does not ask.
+That keeps every 2.1 CLI running as before, since an operation without a method is served as `POST`.
+`Effects.idempotent(op)` is the declared value, else true for `READ`, `PUT` and `DELETE`, else unknown.
+
+Every transport uses it:
+
+.Where the effect goes
+* *CLI*: a `CHANGE` or `DESTRUCTIVE` command asks first (<<asking>>).
+* *MCP*: from protocol 2025-03-26 a tool has `annotations`: `readOnlyHint`, `destructiveHint` (where not read-only) and `idempotentHint` (where not read-only and known).
+A tool of unknown effect has none, so a client keeps MCP's cautious defaults.
+* *OpenAPI*: what is declared goes out as `x-uniapi-effect` (`read`, `change`, `destructive`), `x-uniapi-idempotent` and `x-uniapi-confirmation`, and is read back on import.
+What the method implies is not written, since the method says it already.
+
+[[asking]]
+=== Asking
+
+Before a `CHANGE` or `DESTRUCTIVE` command runs, and after its arguments are validated:
+
+.The rules
+. With `-y` (`--yes`) it runs.
+. Where a person can be asked, the question goes to standard error and the answer is a line of standard input: `Do you want to run "item delete" with id "a", query "b c"? [y/N]`.
+`y` or `yes`, in any case, runs it; anything else, or no answer, is `DECLINED` (exit 1), and nothing runs.
+. Where no one can be asked (standard input is no terminal, or the output is `--json`) it is `CONFIRMATION_REQUIRED` (exit 2), and nothing runs: `item delete cannot be undone, and it asks first, but standard input is no terminal; to run it without asking, give -y (--yes)`.
+
+The generated question names the command and the arguments given, never a secret.
+An operation's `confirmation` replaces it; each `{name}` in it is the value given for that parameter (`***` for a secret, `(none)` where none is given).
+
+Whether a person can be asked: `UniApiCliRunner.forSystem` takes it from `StdStreams.terminal()` (standard input and output are a terminal); a runner on `System.in` from the JVM's console; a runner on any other stream is not interactive unless `interactive(true)` says so.
+
+`CONFIRMATION_REQUIRED` and `DECLINED` are `StandardErrors` (`StandardErrors.CONFIRMATION`), reserved codes that only the CLI raises.
+An API may declare one to change its exit code or message.
+The help of a command that asks lists them with its exit codes.
+
+[[version]]
+== `version`
+
+`tool version` prints what `tool --version` prints; `tool help version` shows its usage.
+`ApiDefinition.version()` was already required (`api(name, version)`) and is what MCP's `serverInfo` and OpenAPI's `info.version` carry; `UniApiCliRunner.version(..)` still replaces the text.
+
+Like `help`, `version` and `schema` give way to an operation, group or extra command of the same name.
+
+[[deviations]]
+== Where uni-api deviates from spec-cli
+
+Three of the spec's rules are not followed, on purpose:
+
+.Deviations
+* *`-V` for `--version`*: the spec says `--version` has no short form. picocli's `-V` stays; it hurts no one, and removing it would break scripts.
+* *`--output-json` and `--output-format`*: the spec says a command must not have an option named like a global flag. A parameter named `json` or `format` is the API's, on every transport; the CLI renames its own flag instead (decided in 2.1).
+* *Several positional arguments*: the spec wants options once a command takes two arguments or more. uni-api lets an API declare positional parameters where their order is obvious (`math add 3 4`).
+
+The spec could allow all three as *MAY*.
+
+[[tool-duties]]
+== What a tool still does itself
+
+spec-cli governs the tool, not the library.
+These rules are the tool's own:
+
+.Left to the tool
+* *Declared choices*: error handling (fail-fast or continue-on-error) and working directory, in a top-of-file comment or the README.
+* *Dependencies*: programs, environment variables and directories a tool needs, checked before work and named all at once.
+* *Naming and installation*: no `.sh` or `.py` extension, working through a symlink on `PATH`.
+* *Configuration files, safety and locks*: schemas for JSON configuration, secrets never in output, files with secrets created with restrictive permissions, temporary files removed, atomic locks.
+* *Quiet*: an executor that writes notes to standard error leaves them out where `TextArguments.isQuiet(args)`.
+* *Effects*: declaring `effect(..)` on each operation that changes state and has no `PUT`, `PATCH` or `DELETE` method; without it the CLI cannot know to ask.

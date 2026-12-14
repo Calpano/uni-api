@@ -345,8 +345,10 @@ class RoundSevenFeedbackTest {
             assertThat(run.exit()).isEqualTo(2);
             assertThat(firstError(run)).isEqualTo("Error [BAD_ARGUMENT]: --format: is not a parameter of report (the result "
                     + "has one format, markdown, so there is no --format option); the only option is --month");
-            assertThat(cli(new Recorder(DEF), "issue", "-r", "D", "--id", "1", "--json").err())
-                    .contains("--json: is not a parameter of issue (issue has no result, so there is no --json option)");
+            // spec-cli: every command takes --json; one without a result writes what it returned, else {}
+            RoundFourFeedbackTest.Run json = cli(new Recorder(DEF), "issue", "-r", "D", "--id", "1", "--json");
+            assertThat(json.err()).isEmpty();
+            assertThat(json.out()).isEqualTo("\"ok\"\n");
         }
 
         @Test void aRenderedResultKeepsItsTextView() {

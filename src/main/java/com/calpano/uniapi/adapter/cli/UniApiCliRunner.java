@@ -96,6 +96,19 @@ public class UniApiCliRunner {
     /** Commands the application handles itself ({@code serve}, {@code mcp}), by name; see {@link #extraCommand}. */
     private final Map<String, ExtraCommand> extraCommands = new LinkedHashMap<>();
 
+    /**
+     * Whether a person answers at standard input: then a command that changes state asks before it runs ({@code [y/N]});
+     * otherwise it fails with {@code CONFIRMATION_REQUIRED} unless given {@code -y}. See {@link #interactive(boolean)}.
+     */
+    private boolean interactive;
+    /**
+     * Of the current {@link #run}: JSON output asked for ({@code --json}, {@code --format json}), so that an error is
+     * a JSON object on standard error, {@code {"error": {"code": …, "message": …}}}, and no {@code Try} line follows.
+     */
+    private boolean jsonOutput;
+    /** Of the current {@link #run}: {@code -q} ({@code --quiet}), no warnings or other notes on standard error. */
+    private boolean quiet;
+
     /** The root help's last lines, after the exit codes; see {@link #epilogue(String)}. */
     private @Nullable String epilogue;
 
@@ -128,6 +141,473 @@ public class UniApiCliRunner {
 
     /** The command {@code help <command>}, where the API has no operation or group of that name. */
     static final String HELP = "help";
+
+    /** The command {@code version}, as {@code --version}, where the API has no operation or group of that name. */
+    static final String VERSION = "version";
+    /** The command {@code schema [<command>]}: the JSON Schema of a command's {@code --json} output. */
+    static final String SCHEMA = "schema";
+
+    /** Whether the built-in command {@code name} is there: no operation, group or extra command has its name. */
+    private boolean isBuiltIn(String name, java.util.Set<String> apiNames) {
+        return !apiNames.contains(name) && !extraCommands.containsKey(name);
+    }
+
+    // ── Global flags (spec-cli) ───────────────────────────────────────────────
+
+    /** The global flags as they may be typed before a command: {@code -q}, {@code -y}, {@code --json}. */
+    private static boolean isGlobalWord(String word) {
+        return word.equals("-q") || word.equals("--quiet") || word.equals("-y") || word.equals("--yes")
+                || word.equals("--json") || word.startsWith("--json=");
+    }
+
+    /**
+     * The command line with the global flags typed before the command moved after it, in their long form: {@code
+     * --json -q order get --id 1} is {@code order get --output-json --quiet --id 1} for an operation with a
+     * parameter {@code json}, else {@code order get --json --quiet --id 1}. Before a word that names no operation
+     * (an unknown command, a group alone, {@code help}, an extra command) they are left out, since they mean nothing
+     * there; {@link #jsonOutput} and {@link #quiet} still hold them. Words after {@code --} are never flags.
+     */
+    private String[] globalsAfterCommand(ApiDefinition def, String[] args) {
+        List<String> globals = new ArrayList<>();
+        List<String> path = new ArrayList<>();
+        List<Operation> ops = def.operations();
+        List<OperationGroup> groups = def.groups();
+        Operation op = null;
+        int i = 0;
+        for (; i < args.length; i++) {
+            String word = args[i];
+            if (word.equals("--")) break;
+            if (isGlobalWord(word)) {
+                globals.add(word);
+                continue;
+            }
+            if (word.startsWith("-")) break;
+            Operation found = ops.stream().filter(o -> o.name().equals(word)).findFirst().orElse(null);
+            if (found != null) {
+                path.add(word);
+                op = found;
+                i++;
+                break;
+            }
+            OperationGroup group = groups.stream().filter(g -> g.name().equals(word)).findFirst().orElse(null);
+            if (group == null) break;
+            path.add(word);
+            ops = group.operations();
+            groups = group.nested();
+        }
+        if (globals.isEmpty()) return args;
+        List<String> line = new ArrayList<>(path);
+        for (String g : globals) {
+            if (g.equals("-q") || g.equals("--quiet")) quiet = true;
+            else if (g.startsWith("--json")) jsonOutput |= !g.equals("--json=false");
+            if (op == null) continue;
+            if (g.equals("-q")) line.add("--quiet");
+            else if (g.equals("-y")) line.add("--yes");
+            else if (g.startsWith("--json")) line.add(jsonOption(def, op) + g.substring("--json".length()));
+            else line.add(g);
+        }
+        line.addAll(List.of(args).subList(i, args.length));
+        return line.toArray(String[]::new);
+    }
+
+    /**
+     * Sets {@link #jsonOutput} and {@link #quiet} from the words after the command, before {@code --}: {@code --json}
+     * (or {@code --output-json}, where the operation has a parameter {@code json}), {@code --format json}, {@code -q}
+     * where the operation has no {@code -q} of its own, {@code --quiet}.
+     */
+    private void scanGlobals(ApiDefinition def, String[] args) {
+        List<Operation> ops = def.operations();
+        List<OperationGroup> groups = def.groups();
+        Operation op = null;
+        int i = 0;
+        for (; i < args.length && op == null; i++) {
+            String word = args[i];
+            Operation found = ops.stream().filter(o -> o.name().equals(word)).findFirst().orElse(null);
+            if (found != null) {
+                op = found;
+                continue;
+            }
+            OperationGroup group = groups.stream().filter(g -> g.name().equals(word)).findFirst().orElse(null);
+            if (group == null) return;
+            ops = group.operations();
+            groups = group.nested();
+        }
+        if (op == null) return;
+        String json = jsonOption(def, op);
+        String format = formatOption(def, op);
+        for (; i < args.length; i++) {
+            String word = args[i];
+            if (word.equals("--")) break;
+            if (word.equals(json) || word.startsWith(json + "=") && !word.equals(json + "=false")) jsonOutput = true;
+            if (word.equals(format + "=json") || word.equals(format) && i + 1 < args.length
+                    && args[i + 1].equals("json")) jsonOutput = true;
+            if (word.equals("--quiet") && !hasParam(def, op, "quiet")
+                    || word.equals("-q") && !claimsShort(def, op, "q")) quiet = true;
+        }
+    }
+
+    private static boolean hasParam(ApiDefinition def, Operation op, String name) {
+        return def.paramsOf(op).stream().anyMatch(p -> !(p instanceof PositionalParam) && p.name().equals(name));
+    }
+
+    /** Whether a parameter of the operation has this short alias ({@code -q} for {@code --query}). */
+    private static boolean claimsShort(ApiDefinition def, Operation op, String letter) {
+        return def.paramsOf(op).stream().anyMatch(p -> p instanceof com.calpano.uniapi.model.param.NamedParameter np
+                && !(p instanceof PositionalParam) && letter.equals(np.shortAlias()));
+    }
+
+    /**
+     * {@code -q} ({@code --quiet}) and {@code -y} ({@code --yes}) on a command, and {@code --json} where the command
+     * has no result (it writes {@code {}}): each where no parameter of the operation has the name, or the short
+     * alias, which stays the operation's. {@code --yes} is shown in the help of a command that changes state, the
+     * others are listed once, in the root's help ({@link #listGlobalOptions}).
+     *
+     * @param flags set by the options: {@code [quiet, yes, json]}
+     */
+    private static void addGlobalOptions(ApiDefinition def, CommandSpec spec, Operation op, boolean[] flags) {
+        if (!hasParam(def, op, "quiet")) {
+            OptionSpec.Builder quiet = OptionSpec.builder(claimsShort(def, op, "q")
+                    ? new String[]{"--quiet"} : new String[]{"--quiet", "-q"});
+            spec.add(quiet.type(Boolean.class).arity("0").hidden(true).description("Only errors on standard error.")
+                    .setter(flagSetter(flags, 0)).build());
+        }
+        if (!hasParam(def, op, "yes")) {
+            boolean asks = com.calpano.uniapi.model.Effects.changesState(op);
+            OptionSpec.Builder yes = OptionSpec.builder(claimsShort(def, op, "y")
+                    ? new String[]{"--yes"} : new String[]{"--yes", "-y"});
+            spec.add(yes.type(Boolean.class).arity("0").hidden(!asks)
+                    .description("Runs without asking first; " + op.name() + " "
+                            + (com.calpano.uniapi.model.Effects.of(op) == com.calpano.uniapi.model.core.Effect.DESTRUCTIVE
+                            ? "cannot be undone." : "changes state."))
+                    .setter(flagSetter(flags, 1)).build());
+        }
+        if (op.result() == null && !hasParam(def, op, "json")) {
+            spec.add(OptionSpec.builder("--json").type(Boolean.class).arity("0..1").fallbackValue("true")
+                    .paramLabel("<bool>").hidden(true).description("Writes {}: " + op.name() + " has no result.")
+                    .setter(new ISetter() {
+                        @Override public <T> T set(T value) {
+                            flags[2] = Boolean.TRUE.equals(value);
+                            return null;
+                        }
+                    }).build());
+        }
+    }
+
+    /** Sets {@code flags[at]} to the switch's value; picocli also sets the initial value, false, before it parses. */
+    private static ISetter flagSetter(boolean[] flags, int at) {
+        return new ISetter() {
+            @Override public <T> T set(T value) {
+                flags[at] = Boolean.TRUE.equals(value);
+                return null;
+            }
+        };
+    }
+
+    /** The key of the root help's section {@code Global options:}. */
+    private static final String SECTION_KEY_GLOBAL_OPTIONS = "uniapiGlobalOptions";
+
+    /**
+     * The root's help lists the flags every command takes, after its own options: {@code -q}, {@code -y} and {@code
+     * --json}, and where to find the JSON Schema of the output.
+     */
+    private void listGlobalOptions(CommandSpec rootSpec, java.util.Set<String> apiNames) {
+        String app = executor.definition().name();
+        String schema = isBuiltIn(SCHEMA, apiNames) ? " Its JSON Schema: " + app + " schema <command>." : "";
+        String text = String.format("%nGlobal options, on every command:%n")
+                + "  -q, --quiet     Only errors on standard error.\n"
+                + "  -y, --yes       Runs a command that changes state without asking first.\n"
+                + wrapIndented("      --json      The result as JSON on standard output, an error as JSON on"
+                + " standard error." + schema, 18);
+        CommandLine.Model.UsageMessageSpec usage = rootSpec.usageMessage();
+        Map<String, CommandLine.IHelpSectionRenderer> sections = new LinkedHashMap<>(usage.sectionMap());
+        sections.put(SECTION_KEY_GLOBAL_OPTIONS, help -> text.replace("\n", System.lineSeparator()));
+        List<String> keys = new ArrayList<>(usage.sectionKeys());
+        int at = keys.indexOf(CommandLine.Model.UsageMessageSpec.SECTION_KEY_OPTION_LIST);
+        keys.add(at < 0 ? keys.size() : at + 1, SECTION_KEY_GLOBAL_OPTIONS);
+        usage.sectionMap(sections).sectionKeys(keys);
+    }
+
+    /** {@code line} wrapped at {@link #HELP_WIDTH}, the lines after the first indented by {@code indent} spaces. */
+    private static String wrapIndented(String line, int indent) {
+        String lead = line.substring(0, indent);
+        String[] lines = wrap(line.substring(indent), HELP_WIDTH - indent).split("\\R");
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < lines.length; i++)
+            text.append(i == 0 ? lead : " ".repeat(indent)).append(lines[i]).append("\n");
+        return text.toString();
+    }
+
+    /**
+     * {@code version}: the version, as {@code --version}; {@code version --help} its usage. Any other word is {@code
+     * BAD_ARGUMENT}, {@code "x": is not expected; version takes no arguments}.
+     */
+    private int runVersion(ApiDefinition def, List<String> rest, String[] versionLines) {
+        if (rest.size() == 1 && isPlainHelp(rest.get(0))) {
+            out.println("Usage: " + def.name() + " " + VERSION);
+            out.println("Shows the version, as --version does.");
+            out.flush();
+            return 0;
+        }
+        if (!rest.isEmpty())
+            return usageError(VERSION, ArgumentValidator.showWord(rest.get(0)) + ": is not expected; " + VERSION
+                    + " takes no arguments");
+        for (String line : versionLines) out.println(line);
+        out.flush();
+        return 0;
+    }
+
+    /**
+     * {@code schema <command>}: the JSON Schema of what {@code <command> --json} writes; {@code schema --error} that of
+     * the error {@code --json} writes on standard error; {@code schema} alone one document with both for every
+     * command, {@code {"commands": {"order get": …}, "error": …, "$defs": …}}, to ship with the tool.
+     */
+    private int runSchema(ApiDefinition def, List<String> rest) {
+        if (rest.size() == 1 && isPlainHelp(rest.get(0))) {
+            String app = def.name();
+            out.println("Usage: " + app + " " + SCHEMA + " [<command> | --error]");
+            out.print(wrap("Shows the JSON Schema of what a command writes with --json; with --error, of the error"
+                    + " it writes on standard error with --json; alone, one document with all of them.", HELP_WIDTH));
+            out.println();
+            out.println("Examples:");
+            List<Operation> ops = new ArrayList<>();
+            collectOperations(def.operations(), def.groups(), ops);
+            if (!ops.isEmpty()) out.println("  " + app + " " + SCHEMA + " " + commandPath(def, ops.get(0)));
+            out.println("  " + app + " " + SCHEMA + " > " + app + ".schema.json");
+            out.flush();
+            return 0;
+        }
+        Map<String, Object> document;
+        if (rest.isEmpty()) {
+            Map<String, Object> commands = new LinkedHashMap<>();
+            List<Operation> ops = new ArrayList<>();
+            collectOperations(def.operations(), def.groups(), ops);
+            java.util.Set<String> referenced = new java.util.TreeSet<>();
+            for (Operation op : ops) {
+                Map<String, Object> schema = outputSchema(def, op, DOCUMENT_SCHEMAS);
+                if (schema == null) continue;
+                commands.put(commandPath(def, op), schema);
+                if (op.result() != null) referenced.addAll(JsonSchemas.referencedTypes(def, op.result().type()));
+            }
+            document = new LinkedHashMap<>();
+            document.put("$schema", "https://json-schema.org/draft/2020-12/schema");
+            document.put("title", def.name() + " " + def.version() + ": --json output");
+            document.put("commands", commands);
+            document.put("error", errorSchema(def));
+            if (!referenced.isEmpty()) document.put("$defs", defs(def, referenced, DOCUMENT_SCHEMAS));
+        } else if (rest.equals(List.of("--error"))) {
+            document = errorSchema(def);
+        } else {
+            if (isOptionWord(rest.get(0)))
+                return usageError(SCHEMA, ArgumentValidator.showWord(rest.get(0)) + ": is not expected; " + SCHEMA
+                        + " takes the name of a command, or --error");
+            List<Operation> ops = def.operations();
+            List<OperationGroup> groups = def.groups();
+            Operation op = null;
+            int i = 0;
+            for (; i < rest.size() && op == null; i++) {
+                String word = rest.get(i);
+                Operation found = ops.stream().filter(o -> o.name().equals(word)).findFirst().orElse(null);
+                if (found != null) {
+                    op = found;
+                    continue;
+                }
+                OperationGroup group = groups.stream().filter(g -> g.name().equals(word)).findFirst().orElse(null);
+                if (group == null)
+                    return fail(executor.resolveError(null, ModelBuilder.error(StandardErrors.UNKNOWN_OPERATION.code(),
+                            "Unknown operation \"" + String.join(" ", rest.subList(0, i + 1)) + "\"").build()));
+                ops = group.operations();
+                groups = group.nested();
+            }
+            if (op == null)
+                return usageError(SCHEMA, String.join(" ", rest) + " is a group; give one of its commands: "
+                        + String.join(", ", ops.stream().map(Operation::name).toList()));
+            if (i < rest.size())
+                return usageError(SCHEMA, ArgumentValidator.showWord(rest.get(i)) + ": is not expected; " + SCHEMA
+                        + " takes the name of one command");
+            Map<String, Object> schema = outputSchema(def, op, SCHEMAS);
+            if (schema == null)
+                return fail(executor.resolveError(op, ModelBuilder.error(StandardErrors.BAD_ARGUMENT.code(),
+                        commandPath(def, op) + " has no --json output: its result is " + names(op.result().formats())
+                                + ", which the operation writes itself").build()));
+            document = new LinkedHashMap<>();
+            document.put("$schema", "https://json-schema.org/draft/2020-12/schema");
+            document.putAll(schema);
+            if (op.result() != null) {
+                java.util.Set<String> referenced = JsonSchemas.referencedTypes(def, op.result().type());
+                if (!referenced.isEmpty()) document.put("$defs", defs(def, referenced, SCHEMAS));
+            }
+        }
+        try {
+            writeResult(jsonInOutputCharset(ERROR_JSON.writerWithDefaultPrettyPrinter().writeValueAsString(document)));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            return fail(def, null, StandardErrors.INTERNAL_ERROR, "Writing the schema failed: " + e.getMessage());
+        }
+        out.flush();
+        return 0;
+    }
+
+    /** Schemas of one command, named types under {@code #/$defs/}. */
+    private static final JsonSchemas SCHEMAS = new JsonSchemas("#/$defs/");
+    /** Schemas of the document of all commands: the same, as its {@code $defs} are at its root too. */
+    private static final JsonSchemas DOCUMENT_SCHEMAS = SCHEMAS;
+
+    /**
+     * The JSON Schema of what {@code op --json} writes: the result's type; for an operation without a result the
+     * empty object it writes; null where the result has no JSON form (a document the operation writes itself in each
+     * of its formats, none of them JSON).
+     */
+    private static @Nullable Map<String, Object> outputSchema(ApiDefinition def, Operation op, JsonSchemas schemas) {
+        if (op.result() == null) {
+            Map<String, Object> empty = new LinkedHashMap<>();
+            empty.put("type", "object");
+            empty.put("description", op.name() + " has no result: --json writes {}");
+            return empty;
+        }
+        if (!hasJson(op.result())) return null;
+        Map<String, Object> schema = new LinkedHashMap<>(schemas.type(def.resolve(op.result().type())));
+        String description = def.descriptionOf(op.result().type());
+        if (description != null) schema.putIfAbsent("description", description);
+        return schema;
+    }
+
+    private static Map<String, Object> defs(ApiDefinition def, java.util.Set<String> names, JsonSchemas schemas) {
+        Map<String, Object> defs = new LinkedHashMap<>();
+        for (String name : names) {
+            ParameterType t = def.types().get(name);
+            if (t != null) defs.put(name, schemas.type(t));
+        }
+        return defs;
+    }
+
+    /** The schema of an error under {@code --json}: {@code {"error": {code, message, details}}}. */
+    private static Map<String, Object> errorSchema(ApiDefinition def) {
+        Map<String, Object> inner = new LinkedHashMap<>(new com.calpano.uniapi.io.ErrorResponses(def).errorSchema());
+        inner.remove(com.calpano.uniapi.io.ErrorResponses.ERROR_SCHEMA_EXTENSION);
+        inner.put("description", "The error: its code, as the help's exit code list names it, and message");
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("type", "object");
+        schema.put("description", "What a command given --json writes on standard error when it fails");
+        schema.put("required", List.of("error"));
+        schema.put("properties", Map.of("error", inner));
+        return schema;
+    }
+
+    /** The words that run the operation: {@code order get}. */
+    private static String commandPath(ApiDefinition def, Operation op) {
+        List<String> path = new ArrayList<>();
+        if (pathTo(def.operations(), def.groups(), op, path)) return String.join(" ", path);
+        return op.name();
+    }
+
+    private static boolean pathTo(List<Operation> ops, List<OperationGroup> groups, Operation op, List<String> path) {
+        if (ops.contains(op)) {
+            path.add(op.name());
+            return true;
+        }
+        for (OperationGroup g : groups) {
+            path.add(g.name());
+            if (pathTo(g.operations(), g.nested(), op, path)) return true;
+            path.remove(path.size() - 1);
+        }
+        return false;
+    }
+
+    /** Whether {@code --json} can write the result: uni-api renders it from its value, or it is declared JSON. */
+    private static boolean hasJson(OperationResult result) {
+        return cliFormats(result).stream().anyMatch(f -> f.name().equals(Formats.JSON.name()));
+    }
+
+    // ── Confirmation (spec-cli) ───────────────────────────────────────────────
+
+    /**
+     * Asks before an operation that changes state runs: {@code Do you want to run "order delete" with id "a"? [y/N]} on
+     * standard error, the answer a line of standard input; {@code y} or {@code yes} (any case) runs it, anything else,
+     * or no answer, is {@code DECLINED}. Where no one can be asked (standard input is no terminal, see {@link
+     * #interactive(boolean)}, or the output is {@code --json}) it is {@code CONFIRMATION_REQUIRED}: {@code -y} runs it.
+     * Nothing runs either way. Null where it may run.
+     */
+    private @Nullable Integer confirm(ApiDefinition def, Operation op, Map<String, Object> args) {
+        String yes = claimsShort(def, op, "y") || hasParam(def, op, "yes") ? "--yes" : "-y (--yes)";
+        String command = commandPath(def, op);
+        String what = com.calpano.uniapi.model.Effects.of(op) == com.calpano.uniapi.model.core.Effect.DESTRUCTIVE
+                ? "cannot be undone" : "changes state";
+        if (jsonOutput || !interactive) {
+            String why = jsonOutput ? "the output is JSON" : "standard input is no terminal";
+            return fail(def, op, StandardErrors.CONFIRMATION_REQUIRED, command + " " + what + ", and it asks first,"
+                    + " but " + why + "; to run it without asking, give " + yes);
+        }
+        err.print(question(def, op, args) + " [y/N] ");
+        err.flush();
+        String answer = readLine();
+        if (answer != null && (answer.trim().equalsIgnoreCase("y") || answer.trim().equalsIgnoreCase("yes")))
+            return null;
+        if (answer == null) err.println();
+        return fail(def, op, StandardErrors.DECLINED, "Not confirmed; " + command + " did not run");
+    }
+
+    /**
+     * The question before {@code op} runs: its {@link Operation#confirmation()} with each {@code {name}} the value
+     * given, or {@code Do you want to run "order delete" with id "a", force true?}, naming the arguments given (a
+     * secret never).
+     */
+    String question(ApiDefinition def, Operation op, Map<String, Object> args) {
+        java.util.Set<String> given = Arguments.given(args);
+        Map<String, Parameter> params = new LinkedHashMap<>();
+        for (Parameter p : def.paramsOf(op)) params.put(ArgumentValidator.keyOf(p), p);
+        if (op.confirmation() != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\{([^{}]+)}").matcher(op.confirmation());
+            StringBuilder text = new StringBuilder();
+            while (m.find()) {
+                String name = m.group(1);
+                Object value = args.get(name);
+                boolean secret = params.get(name) != null && isSecret(def, params.get(name));
+                String shown = value == null ? "(none)" : secret ? "***" : value instanceof java.util.Collection<?> c
+                        ? String.join(", ", c.stream().map(String::valueOf).toList()) : String.valueOf(value);
+                m.appendReplacement(text, java.util.regex.Matcher.quoteReplacement(shown));
+            }
+            m.appendTail(text);
+            return text.toString();
+        }
+        List<String> named = new ArrayList<>();
+        for (Map.Entry<String, Parameter> e : params.entrySet()) {
+            Object value = args.get(e.getKey());
+            if (value == null || !given.contains(e.getKey()) || isSecret(def, e.getValue())) continue;
+            String shown = value instanceof java.util.Collection<?> c
+                    ? String.join(", ", c.stream().map(v -> ArgumentValidator.show((Object) v)).toList())
+                    : ArgumentValidator.show(value);
+            named.add(e.getValue().name() + " " + shown);
+        }
+        return "Do you want to run \"" + commandPath(def, op) + "\"" + (named.isEmpty() ? ""
+                : " with " + String.join(", ", named)) + "?";
+    }
+
+    private static boolean isSecret(ApiDefinition def, Parameter p) {
+        try {
+            ParameterType type = p instanceof ListParam list ? list.itemType()
+                    : p instanceof SingleParam single ? single.type()
+                    : p instanceof PositionalParam positional ? positional.type() : null;
+            return type != null && def.resolve(type) instanceof SecretType;
+        } catch (IllegalArgumentException unresolvable) {
+            return false;
+        }
+    }
+
+    /** A line of {@link #in}, read byte by byte so that nothing after it is taken; null at its end. */
+    private @Nullable String readLine() {
+        java.io.ByteArrayOutputStream line = new java.io.ByteArrayOutputStream();
+        try {
+            int b;
+            while ((b = in.read()) != -1 && b != '\n') line.write(b);
+            if (b == -1 && line.size() == 0) return null;
+        } catch (java.io.IOException e) {
+            return null;
+        }
+        return line.toString(java.nio.charset.Charset.defaultCharset()).replace("\r", "");
+    }
+
+    /** Writes errors as JSON. */
+    private static final com.fasterxml.jackson.databind.ObjectMapper ERROR_JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
 
     /**
      * On {@code System.in}, with {@code out} a terminal where this JVM's standard output is one ({@link
@@ -163,6 +643,21 @@ public class UniApiCliRunner {
         this.in = in;
         this.terminal = terminal;
         this.bytesOut = bytesOut;
+        // a person can be asked where the input is this JVM's and it is a terminal; a test's stream is no person
+        this.interactive = in == System.in && StdStreams.system().terminal();
+    }
+
+    /**
+     * Whether a person answers at the input stream, who can be asked before a command that changes state runs. {@link
+     * #forSystem} sets it where standard input and output are a terminal; a runner on other streams is not
+     * interactive unless set here. Without it such a command needs {@code -y} ({@code --yes}), else it fails with
+     * {@code CONFIRMATION_REQUIRED} and nothing runs.
+     *
+     * @return this runner
+     */
+    public UniApiCliRunner interactive(boolean interactive) {
+        this.interactive = interactive;
+        return this;
     }
 
     /**
@@ -177,7 +672,7 @@ public class UniApiCliRunner {
     public static UniApiCliRunner forSystem(IExecutor executor, StdStreams std) {
         return new UniApiCliRunner(executor, new PrintWriter(std.out(), true), new PrintWriter(std.err(), true),
                 std.in(), std.terminal(), std.out()).outputCharset(std.out().charset())
-                .errorCharset(std.err().charset());
+                .errorCharset(std.err().charset()).interactive(std.terminal());
     }
 
     /**
@@ -437,8 +932,7 @@ public class UniApiCliRunner {
         int exit = fail(executor.resolveError(null, ModelBuilder.error(StandardErrors.BAD_ARGUMENT.code(), message)
                 .build()));
         // null: the root's, Try 'xweb --help' (round-14 feedback)
-        err.println("Try '" + def.name() + (command == null ? "" : " " + command) + " --help' for more information.");
-        err.flush();
+        tryLine("Try '" + def.name() + (command == null ? "" : " " + command) + " --help' for more information.");
         return exit;
     }
 
@@ -603,6 +1097,11 @@ public class UniApiCliRunner {
         def.operations().forEach(o -> apiNames.add(o.name()));
         def.groups().forEach(g -> apiNames.add(g.name()));
         String[] versionLines = versionLines(def);
+        jsonOutput = false;
+        quiet = false;
+        // tool --json get, tool -q group get: a global flag before the command is the command's (spec-cli)
+        args = globalsAfterCommand(def, args);
+        scanGlobals(def, args);
         // -h -h, --help --help, -h --: help asked for once (round-21 feedback)
         args = onceHelp(List.of(args)).toArray(String[]::new);
         lastArgs = List.of(args);
@@ -621,10 +1120,15 @@ public class UniApiCliRunner {
         }
         if (args.length >= 1 && extraCommands.containsKey(args[0]) && !apiNames.contains(args[0]))
             return runExtra(def, args[0], List.of(args).subList(1, args.length), versionLines);
+        if (args.length >= 1 && isBuiltIn(VERSION, apiNames) && args[0].equals(VERSION))
+            return runVersion(def, List.of(args).subList(1, args.length), versionLines);
+        if (args.length >= 1 && isBuiltIn(SCHEMA, apiNames) && args[0].equals(SCHEMA))
+            return runSchema(def, List.of(args).subList(1, args.length));
         CommandSpec rootSpec = CommandSpec.create();
         rootSpec.name(def.name()).mixinStandardHelpOptions(true);
         rootSpec.version(versionLines);
         if (def.description() != null) rootSpec.usageMessage().description(def.description());
+        listGlobalOptions(rootSpec, apiNames);
         if (epilogue != null) rawFooter(rootSpec, epilogue);
 
         Map<CommandSpec, Command> commands = new HashMap<>();
@@ -804,6 +1308,7 @@ public class UniApiCliRunner {
         boolean root = spec.parent() == null;
         int exit = fail(executor.resolveError(null, ModelBuilder.error(StandardErrors.BAD_ARGUMENT.code(),
                 root ? "Missing command" : "Missing command of " + spec.name()).build()));
+        if (jsonOutput) return exit;
         err.println();
         spec.commandLine().usage(err);
         err.flush();
@@ -914,6 +1419,8 @@ public class UniApiCliRunner {
         Map<String, String> listed = new LinkedHashMap<>();
         extraCommands.forEach((name, extra) -> listed.put(name, extra.description()));
         listed.putIfAbsent(HELP, "Shows the help of a command: help <command>");
+        listed.putIfAbsent(VERSION, "Shows the version, as --version does");
+        listed.putIfAbsent(SCHEMA, "Shows the JSON Schema of a command's --json output: schema <command>");
         listed.forEach((name, description) -> {
             if (apiNames.contains(name)) return;
             Callable<Integer> call = () -> {
@@ -925,6 +1432,10 @@ public class UniApiCliRunner {
                     out.flush();
                     return 0;
                 }
+                if (name.equals(VERSION) && !extraCommands.containsKey(VERSION))
+                    return runVersion(executor.definition(), rest, versionLines);
+                if (name.equals(SCHEMA) && !extraCommands.containsKey(SCHEMA))
+                    return runSchema(executor.definition(), rest);
                 return runExtra(executor.definition(), name, rest, versionLines);
             };
             CommandSpec stub = CommandSpec.wrapWithoutInspection(call);
@@ -1054,7 +1565,8 @@ public class UniApiCliRunner {
         if (format != null) violations.add(format);
         if (violations.isEmpty()) return args;
         violations = inCommandLineOrder(def, op, violations, command.args(), command.argv(), spec.name());
-        exit[0] = fail(executor.resolveError(op, new ArgumentErrors(violations, v -> cliName(def, op, v))));
+        ArgumentErrors argumentErrors = new ArgumentErrors(violations, v -> cliName(def, op, v));
+        exit[0] = fail(executor.resolveError(op, argumentErrors), argumentErrors);
         tryHelp(spec);
         return null;
     }
@@ -2888,8 +3400,7 @@ public class UniApiCliRunner {
         if (misuse == null) return null;
         if (op == null) return usageError(misuse.command(), misuse.message());
         int exit = fail(def, op, StandardErrors.BAD_ARGUMENT, misuse.message());
-        err.println("Try '" + def.name() + " " + misuse.command() + " --help' for more information.");
-        err.flush();
+        tryLine("Try '" + def.name() + " " + misuse.command() + " --help' for more information.");
         return exit;
     }
 
@@ -3198,8 +3709,7 @@ public class UniApiCliRunner {
     }
 
     private void tryHelp(CommandSpec spec) {
-        err.println("Try '" + spec.qualifiedName() + " --help' for more information.");
-        err.flush();
+        tryLine("Try '" + spec.qualifiedName() + " --help' for more information.");
     }
 
     /**
@@ -3314,7 +3824,7 @@ public class UniApiCliRunner {
                         + "; here --json is the parameter json, for JSON output use --output-json");
             Violation shown = violation;
             ArgumentErrors errors = new ArgumentErrors(List.of(shown), v -> op != null ? cliName(def, op, v) : v.path());
-            int exit = fail(executor.resolveError(op, errors));
+            int exit = fail(executor.resolveError(op, errors), errors);
             tryHelp(spec);
             return exit;
         }
@@ -3413,6 +3923,8 @@ public class UniApiCliRunner {
         // --format or --json, kept apart from the operation's arguments: the format asked for, then --format's
         // value and "json" for --json, which must not contradict each other (round-16 feedback)
         String[] formatName = {null, null, null};
+        // -q, -y, and --json of a command without a result (spec-cli)
+        boolean[] flags = {false, false, false};
         CommandSpec[] self = {null};
         Command me = new Command(op, argsMap, formatName, argv);
 
@@ -3421,7 +3933,12 @@ public class UniApiCliRunner {
             Map<String, Object> args = checked(def, me, List.of(), self[0], exit);
             if (args == null) return exit[0];
             // marked as text, so that an executor sending them on as JSON knows to convert them
-            TextArguments callArgs = TextArguments.of(args);
+            TextArguments callArgs = TextArguments.of(args).quiet(flags[0] || quiet);
+            // asked before it runs, or refused where no one can be asked (spec-cli)
+            if (com.calpano.uniapi.model.Effects.changesState(op) && !flags[1]) {
+                Integer refused = confirm(def, op, args);
+                if (refused != null) return refused;
+            }
             ResultFormat format = null;
             if (op.result() != null) {
                 List<ResultFormat> formats = cliFormats(op.result());
@@ -3449,14 +3966,28 @@ public class UniApiCliRunner {
                 OperationError shown = error instanceof ArgumentErrors errors
                         ? errors.namedBy(v -> cliName(def, op, v)) : error;
                 OperationError resolved = executor.resolveError(op, shown);
-                int code = fail(resolved);
+                int code = fail(resolved, shown instanceof ArgumentErrors errors ? errors : null);
                 if (StandardErrors.BAD_ARGUMENT.code().equals(resolved.code())) tryHelp(self[0]);
                 return code;
             }
             Object value = ((ExecutionOutcome.Success) outcome).value();
+            if (format == null && flags[2]) {
+                // --json of a command without a result: {}, or what it returned all the same
+                String json = value == null ? "{}" : ResultOutput.of(op, Formats.JSON, value, def,
+                        ResultRenderer.Audience.PROGRAM, outCharset).text();
+                writeResult(jsonInOutputCharset(json));
+                out.flush();
+                return 0;
+            }
             if (format == null) {
                 return value == null ? 0 : writeText(def, op, value.toString(), false);
             }
+            // --json where the result does not declare JSON: uni-api renders the value; a document the executor
+            // wrote (a Markdown page for text) has no JSON form
+            if (value instanceof Rendered r && format.name().equals(Formats.JSON.name()) && !isJson(r.mediaType())
+                    && op.result().formats().stream().noneMatch(f -> f.name().equals(Formats.JSON.name())))
+                return fail(def, op, StandardErrors.RESULT_FORMAT, op.name() + " returned a " + r.mediaType()
+                        + " document, which has no JSON form; leave out " + jsonOption(def, op));
             // a document in its own media type, as the operation or a server wrote it: its bytes, never decoded and
             // encoded again in the output's charset, which made "Zürich" "Z?rich" under LC_ALL=C (round-33 feedback)
             byte[] document;
@@ -3487,6 +4018,8 @@ public class UniApiCliRunner {
                 }
             } else {
                 if (bytesOut == null) {
+                    if (jsonOutput) return fail(def, op, StandardErrors.RESULT_FORMAT,
+                            "the " + format.name() + " result is binary, and this CLI writes only text");
                     err.println("Error: the " + format.name() + " result is binary, and this CLI writes only text");
                     err.flush();
                     return 1;
@@ -3641,6 +4174,7 @@ public class UniApiCliRunner {
         }
 
         if (op.result() != null) addFormatOptions(def, subSpec, op, formatName);
+        addGlobalOptions(def, subSpec, op, flags);
         listExitCodes(subSpec, cliErrors(def, op));
         tidyUsage(subSpec);
         return subSpec;
@@ -3788,10 +4322,43 @@ public class UniApiCliRunner {
 
     /** {@code Error [CODE]: message} on standard error; returns the exit code. */
     private int fail(OperationError error) {
+        return fail(error, error instanceof ArgumentErrors errors ? errors : null);
+    }
+
+    /**
+     * {@link #fail(OperationError)}, where resolving the error dropped its violations: under {@code --json} they are
+     * its {@code details}, as REST answers them.
+     */
+    private int fail(OperationError error, @Nullable ArgumentErrors violations) {
+        if (jsonOutput) {
+            // --json: one JSON object on standard error, as REST's error body, under "error" (spec-cli)
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("code", error.code());
+            body.put("message", error.message());
+            if (violations != null && !violations.violations().isEmpty())
+                body.put("details", violations.violations().stream().map(com.calpano.uniapi.io.ErrorResponses::detail)
+                        .toList());
+            String json;
+            try {
+                json = ERROR_JSON.writeValueAsString(Map.of("error", body));
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                json = "{\"error\":{\"code\":\"" + error.code() + "\",\"message\":\"\"}}";
+            }
+            err.println(ResultRenderer.escapedFor(json, errCharset));
+            err.flush();
+            return error.resolvedExitCode();
+        }
         // half of a surrogate pair as its escape, never "?" (round-31 feedback)
         err.println("Error [" + error.code() + "]: " + WholeCharacters.escaped(error.message()));
         err.flush();
         return error.resolvedExitCode();
+    }
+
+    /** A {@code Try '… --help'} line after an error, left out under {@code --json}, where standard error is JSON. */
+    private void tryLine(String text) {
+        if (jsonOutput) return;
+        err.println(text);
+        err.flush();
     }
 
     /**
@@ -3813,6 +4380,12 @@ public class UniApiCliRunner {
                     || client.stream().anyMatch(c -> c.code().equals(code));
             if (!StandardErrors.isStandard(code) || declared || raises(code, op)) errors.add(e);
         }
+        // a command that changes state asks first: refused without -y where no one can be asked, or declined
+        if (com.calpano.uniapi.model.Effects.changesState(op))
+            for (OperationError confirmation : StandardErrors.CONFIRMATION)
+                if (errors.stream().noneMatch(e -> e.code().equals(confirmation.code())))
+                    errors.add(executor.resolveError(op, ModelBuilder.error(confirmation.code(), confirmation.message())
+                            .build()));
         // a server's NO_ROUTE and METHOD_NOT_ALLOWED come back through a RemoteRestExecutor, with their exit codes:
         // listed, as the API resolves them (decided 2026-12-12, round-31 feedback)
         if (executor instanceof RemoteRestExecutor) {
@@ -3882,6 +4455,9 @@ public class UniApiCliRunner {
         if (rendered && formats.stream().noneMatch(f -> f.name().equals(Formats.TEXT.name())
                 || f.mediaType().equals(Formats.TEXT.mediaType())))
             formats.add(Formats.TEXT);
+        // --json on every command whose result uni-api renders from its value, declared or not (spec-cli)
+        if (rendered && formats.stream().noneMatch(f -> f.name().equals(Formats.JSON.name()) || isJson(f.mediaType())))
+            formats.add(Formats.JSON);
         return formats;
     }
 
@@ -4061,7 +4637,7 @@ public class UniApiCliRunner {
                     + "; the operation ran. To write it, " + remedy);
         writeResult(text);
         out.flush();
-        if (loss != null) {
+        if (loss != null && !quiet) {
             err.println("Warning: " + loss + "; shown as ?. To see it whole, " + remedy + ".");
             err.flush();
         }

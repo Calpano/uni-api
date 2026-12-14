@@ -78,6 +78,23 @@ public final class ErrorResponses {
             + " query of POST /api/operations/{name}), missingValue (an option without its value), invalid (the"
             + " executor's own check); an executor may name others";
 
+    /**
+     * One entry of an error's {@code details}, as REST answers it and the CLI writes it under {@code --json}: {@code
+     * parameter}, {@code path}, {@code rule} and {@code message}, the message with plain names. About several
+     * parameters: {@code parameters} lists all, {@code parameter} is the first of them, and {@code path} is left out.
+     * Where the message names parameters with placeholders, {@code messageTemplate} keeps it with them.
+     */
+    public static Map<String, Object> detail(com.calpano.uniapi.validation.Violation v) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("parameter", v.parameter());
+        if (v.parameters().size() <= 1) d.put("path", v.path());
+        d.put("rule", v.rule());
+        d.put("message", v.plainMessage());
+        if (v.parameters().size() > 1) d.put("parameters", v.parameters());
+        if (v.hasPlaceholders()) d.put("messageTemplate", v.message());
+        return d;
+    }
+
     public Map<String, Object> errorSchema() {
         Map<String, Object> schema = new LinkedHashMap<>();
         schema.put("type", "object");

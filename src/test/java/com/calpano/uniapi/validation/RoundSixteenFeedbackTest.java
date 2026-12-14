@@ -211,8 +211,9 @@ class RoundSixteenFeedbackTest {
             Run run = cli(BCARD15, args);
             assertThat(run.exit()).isEqualTo(2);
             assertThat(run.out()).isEmpty();
-            assertThat(run.err()).isEqualTo("Error [BAD_ARGUMENT]: --json: asks for JSON and --format for text; give "
-                    + "one of them\nTry 'bcard counts --help' for more information.\n");
+            // with --json on the line, the error is JSON, and no Try line follows (spec-cli)
+            assertThat(run.err()).startsWith("{\"error\":{\"code\":\"BAD_ARGUMENT\",\"message\":\"--json: asks for JSON "
+                    + "and --format for text; give one of them\"");
         }
         assertThat(cli(BCARD15, "counts", "--json", "--format", "json").exit()).isEqualTo(0);
         assertThat(cli(BCARD15, "counts", "--format", "JSON", "--json").exit()).isEqualTo(0);
@@ -224,8 +225,8 @@ class RoundSixteenFeedbackTest {
         Run off = cli(BCARD15, "counts", "--json=false");
         assertThat(off.exit()).isEqualTo(0);
         assertThat(off.err()).isEmpty();
-        assertThat(cli(BCARD15, "counts", "--json", "--json").err()).startsWith("Error [BAD_ARGUMENT]: --json: is "
-                + "given more than once; give it once\n");
+        assertThat(cli(BCARD15, "counts", "--json", "--json").err()).startsWith("{\"error\":{\"code\":\"BAD_ARGUMENT\","
+                + "\"message\":\"--json: is given more than once; give it once\"");
         assertThat(cli(SHANNON15, "send_message", "--target", "a", "--target", "b", "--text", "x").err())
                 .contains("--target: is given more than once; it takes one value");
     }

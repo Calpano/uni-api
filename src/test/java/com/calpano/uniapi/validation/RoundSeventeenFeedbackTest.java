@@ -125,9 +125,10 @@ class RoundSeventeenFeedbackTest {
                 // not sure is no value: the enum's own suggestion only
                 c("bcard", BCARD17, "issues --pinned not sure", "\"not pinned\"", "!--pinned '", "got \"not\"",
                         "\"sure\": is not expected; issues takes no positional arguments"),
-                // the runner's --json is a switch too
+                // the runner's --json is a switch too; with --json on the line, the error is JSON (spec-cli)
                 c("bcard", BCARD17, "issues --json yes", null,
-                        "\"yes\": is not expected; --json is a switch; give --json", "!--json=false"));
+                        "{\"error\":{\"code\":\"BAD_ARGUMENT\",\"message\":\"\\\"yes\\\": is not expected; --json is a"
+                                + " switch; give --json\"", "!--json=false"));
     }
 
     static Stream<Case> cases() {
@@ -209,8 +210,9 @@ class RoundSeventeenFeedbackTest {
     @Test void outputJsonNamedAsTyped() {
         Run run = cli(BCARD17, "put", "--output-json", "--format", "text");
         assertThat(run.exit()).isEqualTo(2);
-        assertThat(run.err()).startsWith("Error [BAD_ARGUMENT]: --output-json: asks for JSON and --format for text; "
-                + "give one of them\n");
+        // with --output-json on the line the error is JSON (spec-cli)
+        assertThat(run.err()).startsWith("{\"error\":{\"code\":\"BAD_ARGUMENT\",\"message\":\"--output-json: asks for "
+                + "JSON and --format for text; give one of them\"");
     }
 
     @Test void aSwitchWithAValueSaysHowToGiveIt() {

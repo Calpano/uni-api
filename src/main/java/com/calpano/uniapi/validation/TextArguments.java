@@ -15,8 +15,26 @@ import java.util.Map;
  */
 public final class TextArguments extends ArgumentMap {
 
+    /** Whether the caller asked for no informational output ({@code -q}, {@code --quiet}); errors are still shown. */
+    private boolean quiet;
+
     public TextArguments(Map<String, ?> args) {
         super(args);
+        if (args instanceof TextArguments text) quiet = text.quiet;
+    }
+
+    /** These arguments, marked as given with {@code --quiet} or not. */
+    public TextArguments quiet(boolean quiet) {
+        this.quiet = quiet;
+        return this;
+    }
+
+    /**
+     * Whether the CLI was given {@code -q} ({@code --quiet}): an executor that writes progress or notes of its own
+     * to standard error leaves them out. Errors and the result are written as ever.
+     */
+    public static boolean isQuiet(Map<String, ?> args) {
+        return args instanceof TextArguments text && text.quiet;
     }
 
     /** A copy of {@code args}, marked as text, with its defaulted keys where it has them. */

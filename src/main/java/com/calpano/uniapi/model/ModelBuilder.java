@@ -143,6 +143,9 @@ public class ModelBuilder {
         private boolean                   deprecated  = false;
         private final List<String>        withoutParams = new ArrayList<>();
         private final List<String>        withoutErrors = new ArrayList<>();
+        private @Nullable Effect          effect      = null;
+        private @Nullable Boolean         idempotent  = null;
+        private @Nullable String          confirmation = null;
 
         private OperationBuilder(String name) { this.name = name; }
         public OperationBuilder description(String v)      { description = v; return this; }
@@ -163,6 +166,19 @@ public class ModelBuilder {
         /** Method and path together: {@code .http(GET, "/orders/{orderId}")}. */
         public OperationBuilder http(HttpMethod method, String path) { httpMethod = method; this.path = path; return this; }
         public OperationBuilder callback(Callback v)       { callbacks.add(v); return this; }
+        /**
+         * What calling it does: {@link Effect#READ}, {@link Effect#CHANGE} or {@link Effect#DESTRUCTIVE}. The CLI
+         * asks before a changing or destructive operation runs; MCP and OpenAPI carry it. Without it, the HTTP method
+         * says ({@link Effects#of}).
+         */
+        public OperationBuilder effect(Effect v)           { effect      = v; return this; }
+        /** Whether calling it twice has the effect of calling it once (MCP {@code idempotentHint}). */
+        public OperationBuilder idempotent(boolean v)      { idempotent  = v; return this; }
+        /**
+         * The CLI's question before it runs, without {@code [y/N]}: {@code Delete the order {id}?}, each
+         * {@code {name}} the value given for that parameter. Only for an operation that changes state.
+         */
+        public OperationBuilder confirmation(String v)     { confirmation = v; return this; }
         public OperationBuilder deprecated()               { deprecated  = true; return this; }
         public OperationBuilder deprecated(boolean v)      { deprecated  = v; return this; }
         /** Leaves out the API-wide parameter of this name ({@link ApiDefinitionBuilder#param(Parameter)}). */
@@ -187,7 +203,7 @@ public class ModelBuilder {
         public Operation build() {
             return new OperationImpl(name, description, List.copyOf(params), result,
                     List.copyOf(errors), auth, httpMethod, path, List.copyOf(callbacks), deprecated,
-                    List.copyOf(withoutParams), List.copyOf(withoutErrors));
+                    List.copyOf(withoutParams), List.copyOf(withoutErrors), effect, idempotent, confirmation);
         }
     }
 

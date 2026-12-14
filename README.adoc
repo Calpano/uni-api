@@ -422,6 +422,22 @@ What a person sees can be declared per result, `textView(TextView.table("session
 or left to a value that implements `TextPresentable`; JSON and the other formats stay as they are.
 See link:doc/features/cli-customisation.adoc[CLI customisation].
 
+The CLI follows spec-cli: every command takes `-q`/`--quiet`, `-y`/`--yes` and `--json`, before or
+after its name. Under `--json` an error is `{"error": {"code": …, "message": …}}` on standard error, and
+`tool schema <command>` prints the JSON Schema of the output; `tool version` is `--version`. An operation
+that changes state says so, and the CLI asks before it runs (`-y` skips the question; without a terminal
+it is `CONFIRMATION_REQUIRED`); MCP gives the tool `readOnlyHint` and `destructiveHint`:
+
+[source,java]
+----
+operation("delete")
+    .effect(Effect.DESTRUCTIVE)              // READ, CHANGE, DESTRUCTIVE; else from the HTTP method
+    .confirmation("Delete the order {id}?")  // optional; else "Do you want to run "delete" with id "7"?"
+    .build();
+----
+
+See link:doc/features/cli-conventions.adoc[CLI conventions].
+
 OpenAPI export and the live spec at `/openapi.json` are OpenAPI 3.1.1. Import reads Swagger 2.0
 and OpenAPI 3.0, 3.1 and 3.2.
 

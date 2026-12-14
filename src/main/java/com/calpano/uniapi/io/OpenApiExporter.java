@@ -101,6 +101,12 @@ public class OpenApiExporter {
      * {@code components/parameters} under its name, which every operation that takes it refers to.
      */
     public static final String API_PARAMS_EXTENSION = "x-uniapi-params";
+    /** An operation's declared {@link com.calpano.uniapi.model.core.Effect}: {@code read}, {@code change} or {@code destructive}. */
+    public static final String EFFECT_EXTENSION = "x-uniapi-effect";
+    /** An operation's declared idempotence, {@code true} or {@code false}. */
+    public static final String IDEMPOTENT_EXTENSION = "x-uniapi-idempotent";
+    /** The CLI's question before an operation that changes state runs ({@link Operation#confirmation()}). */
+    public static final String CONFIRMATION_EXTENSION = "x-uniapi-confirmation";
     static final String PARAMETER_REF_PREFIX = "#/components/parameters/";
 
     static java.util.Map<String, Object> textViewToMap(TextView v) {
@@ -214,6 +220,11 @@ public class OpenApiExporter {
                     .summary(op.description());
             if (tag != null) oasOp.addTagsItem(tag);
             if (op.deprecated()) oasOp.deprecated(true);
+            // only what is declared: what the method implies, the method says already
+            if (op.effect() != null)
+                oasOp.addExtension(EFFECT_EXTENSION, op.effect().name().toLowerCase(java.util.Locale.ROOT));
+            if (op.idempotent() != null) oasOp.addExtension(IDEMPOTENT_EXTENSION, op.idempotent());
+            if (op.confirmation() != null) oasOp.addExtension(CONFIRMATION_EXTENSION, op.confirmation());
 
             // Split params into body vs non-body
             List<io.swagger.v3.oas.models.parameters.Parameter> oasParams = new ArrayList<>();

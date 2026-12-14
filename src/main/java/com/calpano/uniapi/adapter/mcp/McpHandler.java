@@ -257,6 +257,8 @@ public class McpHandler {
             tool.put("name", op.name());
             if (op.description() != null) tool.put("description", op.description());
             tool.set("inputSchema", buildInputSchema(def, op));
+            ObjectNode annotations = annotations(op);
+            if (annotations != null && session.atLeast(McpSession.V2025_03_26)) tool.set("annotations", annotations);
             if (session.atLeast(McpSession.V2025_06_18)) {
                 ObjectNode output = outputSchema(def, op);
                 if (output != null) tool.set("outputSchema", output);
@@ -267,6 +269,26 @@ public class McpHandler {
         ObjectNode result = mapper.createObjectNode();
         result.set("tools", tools);
         return buildSuccessResponse(id, result);
+    }
+
+    /**
+     * A tool's {@code annotations} (MCP 2025-03-26): {@code readOnlyHint}, {@code destructiveHint} and {@code
+     * idempotentHint} from its {@link com.calpano.uniapi.model.Effects effect}; null where nothing is known, so that
+     * a client keeps MCP's cautious defaults (may change anything, destructively).
+     */
+    private @Nullable ObjectNode annotations(Operation op) {
+        com.calpano.uniapi.model.core.Effect effect = com.calpano.uniapi.model.Effects.of(op);
+        Boolean idempotent = com.calpano.uniapi.model.Effects.idempotent(op);
+        if (effect == null && idempotent == null) return null;
+        ObjectNode a = mapper.createObjectNode();
+        if (effect != null) {
+            a.put("readOnlyHint", effect == com.calpano.uniapi.model.core.Effect.READ);
+            // MCP: meaningful only where readOnlyHint is false
+            if (effect != com.calpano.uniapi.model.core.Effect.READ)
+                a.put("destructiveHint", effect == com.calpano.uniapi.model.core.Effect.DESTRUCTIVE);
+        }
+        if (idempotent != null && effect != com.calpano.uniapi.model.core.Effect.READ) a.put("idempotentHint", idempotent);
+        return a;
     }
 
     /** The methods this handler answers, for {@code did you mean tools/call?}. */

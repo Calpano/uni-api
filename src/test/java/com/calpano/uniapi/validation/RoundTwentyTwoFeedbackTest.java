@@ -141,7 +141,8 @@ class RoundTwentyTwoFeedbackTest {
     @Test void jsonTakesTrueAndFalse() {
         Run yes = run(KBT21, "readDoc -p x --json yes");
         // round 23: a yes is told --json only
-        assertThat(yes.err()).contains("\"yes\": is not expected; --json is a switch; give --json\n");
+        // with --json on the line, the error is JSON (spec-cli)
+        assertThat(yes.err()).contains("\\\"yes\\\": is not expected; --json is a switch; give --json\"");
         // following it works
         Run off = run(KBT21, "readDoc -p x --json=false");
         assertThat(off.exit()).isEqualTo(0);
@@ -154,13 +155,13 @@ class RoundTwentyTwoFeedbackTest {
         assertThat(run(KBT21, "readDoc -p x --json=true --format text").err()).contains("--json: asks for JSON and "
                 + "--format for text; give one of them");
         // a word that is no boolean: how to give it, which works
-        assertThat(run(KBT21, "readDoc -p x --json=yes").err()).contains("must be true or false, got \"yes\"; give "
-                + "--json\n");
+        assertThat(run(KBT21, "readDoc -p x --json=yes").err()).contains("must be true or false, got \\\"yes\\\"; give "
+                + "--json\"");
         assertThat(run(KBT21, "readDoc -p x --json --json").err()).contains("--json: is given more than once; give it "
                 + "once");
         // --output-json, where the operation has a parameter json, alike
         assertThat(run(KBT21, "readRaw -p x --output-json=false").exit()).isEqualTo(0);
-        assertThat(run(KBT21, "readRaw -p x --output-json yes").err()).contains("give --output-json\n");
+        assertThat(run(KBT21, "readRaw -p x --output-json yes").err()).contains("give --output-json\"");
     }
 
     // ── 3. helpOrVersionMisuse(null, help -h <command>) ──────────────────────

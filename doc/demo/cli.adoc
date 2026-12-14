@@ -127,7 +127,5 @@ $TOOL secret validate --token "readonly" --scope admin
 # stderr: Error [AUTH_FAILED]: Token does not grant scope: admin
 ----
 
-NOTE: Business failures are written to stderr; the process exits with code 0
-because picocli's exit-code mechanism is separate from the operation result.
-Use `OperationError.exitCode()` if you wrap the runner in a main class that
-propagates it with `System.exit()`.
+NOTE: Business failures are written to stderr, and `run` returns the error's exit code (`AUTH_FAILED` is 1); `CliDemo` passes it to `System.exit()`.
+With `--json` the error is `{"error": {"code": "AUTH_FAILED", …}}` on stderr.

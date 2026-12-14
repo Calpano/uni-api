@@ -664,14 +664,7 @@ public class UniApiRestServer {
      * ({@code RemoteRestExecutor}) names them its own way again.
      */
     public static Map<String, Object> detail(Violation v) {
-        Map<String, Object> d = new LinkedHashMap<>();
-        d.put("parameter", v.parameter());
-        if (v.parameters().size() <= 1) d.put("path", v.path());
-        d.put("rule", v.rule());
-        d.put("message", v.plainMessage());
-        if (v.parameters().size() > 1) d.put("parameters", v.parameters());
-        if (v.hasPlaceholders()) d.put("messageTemplate", v.message());
-        return d;
+        return com.calpano.uniapi.io.ErrorResponses.detail(v);
     }
 
     /**

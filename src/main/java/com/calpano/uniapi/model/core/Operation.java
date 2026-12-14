@@ -28,6 +28,23 @@ public interface Operation {
     /** REST webhooks. No CLI or MCP equivalent. */
     List<Callback> callbacks();
 
+    /**
+     * What calling it does to the state it works on, as declared; null where it declares none. Read it through
+     * {@link com.calpano.uniapi.model.Effects#of}, which falls back on the HTTP method.
+     */
+    default @Nullable Effect effect() { return null; }
+    /**
+     * Whether calling it twice has the effect of calling it once, as declared; null where it declares nothing. Read
+     * it through {@link com.calpano.uniapi.model.Effects#idempotent}.
+     */
+    default @Nullable Boolean idempotent() { return null; }
+    /**
+     * The CLI's question before the operation runs, where it {@link com.calpano.uniapi.model.Effects#changesState
+     * changes state}: {@code Delete the order {id}?}, each {@code {name}} the value given for that parameter. Null
+     * for the generated question, {@code Do you want to run "order delete" with id "a"?}.
+     */
+    default @Nullable String confirmation() { return null; }
+
     /** Whether callers should stop using this operation (OpenAPI {@code deprecated}). It still works. */
     boolean deprecated();
     /** Names of API-wide parameters ({@link ApiDefinition#params()}) this operation does not take. */

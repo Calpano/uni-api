@@ -393,6 +393,18 @@ public class OpenApiImporter {
         builder.httpMethod(toHttpMethod(httpMethodName));
         builder.path(path);
         if (Boolean.TRUE.equals(op.getDeprecated())) builder.deprecated();
+        Map<String, Object> extensions = op.getExtensions() != null ? op.getExtensions() : Map.of();
+        if (extensions.get(OpenApiExporter.EFFECT_EXTENSION) instanceof String effect) {
+            try {
+                builder.effect(com.calpano.uniapi.model.core.Effect.valueOf(effect.toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException unknown) {
+                // another tool's value: the method says what it can
+            }
+        }
+        if (extensions.get(OpenApiExporter.IDEMPOTENT_EXTENSION) instanceof Boolean idempotent)
+            builder.idempotent(idempotent);
+        if (extensions.get(OpenApiExporter.CONFIRMATION_EXTENSION) instanceof String confirmation)
+            builder.confirmation(confirmation);
 
         // Parameters: merge path-level + operation-level (operation wins on name clash); a reference to an
         // API-wide parameter is not one of the operation's own
