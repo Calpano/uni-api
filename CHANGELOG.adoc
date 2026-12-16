@@ -12,7 +12,7 @@ The generated CLI follows spec-cli, the interface spec for operator-facing comma
 * *Global flags* (link:doc/features/cli-conventions.adoc#global-flags[global flags]): every command takes `-q`/`--quiet`, `-y`/`--yes` and `--json`, before or after its name.
 An operation's own parameter or short alias of the same name keeps it.
 `TextArguments.isQuiet(args)` tells an executor about `--quiet`.
-* *`--json` on every command* (link:doc/features/cli-conventions.adoc#json-everywhere[JSON output]) whose result uni-api renders, declared JSON or not; a command without a result writes `{}`.
+* *`--json` on every command* (link:doc/features/cli-conventions.adoc#json-everywhere[JSON output]) whose result uni-api renders, declared JSON or not; a command without a result writes `{}`, or the value its executor returns.
 * *Errors as JSON* (link:doc/features/cli-conventions.adoc#json-errors[errors]): under `--json` an error is `{"error": {"code", "message", "details"}}` on standard error, with no `Try` line.
 * *`schema` and `version` commands* (link:doc/features/cli-conventions.adoc#schema[schema], link:doc/features/cli-conventions.adoc#version[version]): `schema <command>` prints the JSON Schema of the `--json` output, `schema --error` that of the error, `schema` alone one document for the tool.
 * *Effects and confirmation* (link:doc/features/cli-conventions.adoc#effect[effect], link:doc/features/cli-conventions.adoc#asking[asking]): `operation(..).effect(Effect.READ|CHANGE|DESTRUCTIVE)`, `.idempotent(..)` and `.confirmation("Delete the order {id}?")`; without `effect`, the HTTP method says (`Effects.of`).
@@ -29,6 +29,7 @@ Operations without a method, or with `POST`, do not ask unless they declare an e
 * *Errors under `--json` are JSON*: scripts that read `Error [CODE]: …` from standard error while asking for `--json` read `.error.code` instead.
 * *More options in help*: a command whose result declares text only now shows `--format` and `--json`.
 * `-q`, `-y` and `--json` before the command are no longer unknown options.
+* *`OperationImpl` has three more record components*, `effect`, `idempotent` and `confirmation`: the 2.1 constructor still works, but a record pattern that takes it apart needs the new components.
 
 [[v2.1.1]]
 == 2.1.1 (2026-12-13)
