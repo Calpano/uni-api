@@ -5,7 +5,7 @@ All notable changes to uni-api.
 Versions follow https://semver.org[Semantic Versioning].
 
 [[v2.2.0]]
-== 2.2.0 (unreleased)
+== 2.2.0 (2026-12-17)
 
 The generated CLI follows spec-cli, the interface spec for operator-facing command-line tools, except where link:doc/features/cli-conventions.adoc#deviations[deviations] says.
 
